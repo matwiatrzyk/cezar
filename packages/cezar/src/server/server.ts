@@ -7,7 +7,7 @@ import { chatNotificationsUnavailableReason, chatUnavailableReason } from '../ch
 import { ChatInboundFailure } from '../chat/service.ts';
 import { loadGithubAsset } from './forge/github-assets.ts';
 import { createWebhookRoutes } from './webhooks.ts';
-import { subscribeExtensionChanges, extensionRoutes, globalExtensionRoutes, closeProjectExtensions, restoreProjectExtensions, extensionsUnavailableReason } from './extensions.ts';
+import { subscribeExtensionChanges, extensionRoutes, globalExtensionRoutes, closeProjectExtensions, restoreProjectExtensions, extensionsUnavailableReason, type ExtensionHostMode } from './extensions.ts';
 import { WebhookCoordinator } from '../webhooks/coordinator.ts';
 import { webhooksEnabled } from '../webhooks/service.ts';
 import { listServerInstances } from '../server-install/state.ts';
@@ -463,6 +463,7 @@ import { narrowForRelay, inRelayScope, outsideRelayScope, relayDeviceId } from '
 import { PairingStartError, RelayAccountActionError, RelayAddressError, RelayService, pushBlocked } from '../relay/service.ts';
 import { agentAccountsEnabled, isLocalOrigin, isLoopbackHostHeader, normalizeHostname, resolveCapabilities } from './capabilities.ts';
 import { pickerScript } from './preview/picker-script.ts';
+import { agentAccountsEnabled, extensionsRuntimeAllowed, isLoopbackHostHeader, normalizeHostname, resolveCapabilities } from './capabilities.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
@@ -951,6 +952,8 @@ export type WorkspaceEventName =
   | 'automation-change'
   | 'tracker-changed'
   | 'worktree-lifecycle'
+  | 'extension-inventory-changed'
+  | 'chat-configuration-changed'
   | 'manager-change'
   | 'manager-message'
   | 'manager-delta'
@@ -1885,6 +1888,7 @@ export function createAppParts(deps: ServerDeps) {
   });
   const bindingDependencies = {
     mode: (): 'local' | 'hosted' => capabilities().localHandoff ? 'local' : 'hosted', dryRun: process.env.CEZ_DRY_RUN === '1',
+    runtimeAllowed: () => extensionsRuntimeAllowed(process.env, capabilities().localHandoff),
     visibleProject: async () => capabilities().singleProject ? await resolveBootProject() : undefined,
     projects: async () => {
       const projects = await visibleProjects(), bootId = await resolveBootProject();
@@ -1902,7 +1906,7 @@ export function createAppParts(deps: ServerDeps) {
       // The service and its timers outlive this request, like the webhook receivers' below.
       return select(await outsideRelayScope(() => webhooks.get(id, root, boot)), params);
     };
-  const chatUnavailable = () => chatUnavailableReason(capabilities().localHandoff ? 'local' : 'hosted');
+  const chatUnavailable = () => chatUnavailableReason(capabilities().localHandoff ? 'local' : 'hosted', process.env, extensionsRuntimeAllowed(process.env, capabilities().localHandoff));
   const validateChatProject = async (raw: string | undefined) => { await resolveVisibleProject(raw); };
   const telegramRoutes = createChatRoutes('telegram', chatFor(service => service.telegram), chatUnavailable, telegramSchemas, validateChatProject);
   const slackRoutes = createChatRoutes('slack', chatFor(service => service.slack), chatUnavailable, slackSchemas, validateChatProject);
@@ -1914,7 +1918,7 @@ export function createAppParts(deps: ServerDeps) {
     chatFor((service, params) => service.chats.get(`${params?.extensionId}/${params?.providerId}`)), chatUnavailable,
     chatSchemas(chatOpaqueIdSchema, chatOpaqueIdSchema, chatOpaqueIdSchema, z.string().min(1).max(32768)), validateChatProject);
   // Setup progress needs live updates whenever notifications work, task control or not.
-  const chatTopicEnabled = !!webhooks && !chatNotificationsUnavailableReason(capabilities().localHandoff ? 'local' : 'hosted');
+  const chatTopicEnabled = !!webhooks && !chatNotificationsUnavailableReason(capabilities().localHandoff ? 'local' : 'hosted', process.env, extensionsRuntimeAllowed(process.env, capabilities().localHandoff));
   const offChatTopics = (['telegram', 'slack', 'discord', 'extensions'] as const).map(provider => chatTopicEnabled ? deps.socketHub?.registerTopic(`${provider}-inbound`, {
     snapshot: async () => ({ changed: true as const }),
     start: publish => {
@@ -1932,7 +1936,20 @@ export function createAppParts(deps: ServerDeps) {
       return () => { off(); if (timer) clearTimeout(timer); timer = undefined; pending = false; };
     },
   }) : undefined);
-  deps.onDispose?.(() => { for (const off of offChatTopics) off?.(); });
+  // Hosted cockpits have no WebSocket topics, but their SSE stream still needs chat configuration
+  // changes. Keep this listener separate so local WS coalescing remains unchanged.
+  const hostedEventTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const emitHostedEvent = (name: 'chat-configuration-changed' | 'extension-inventory-changed') => {
+    if (hostedEventTimers.has(name)) return;
+    hostedEventTimers.set(name, setTimeout(() => {
+      hostedEventTimers.delete(name);
+      workspaceEvents.emit(name, { changed: true });
+    }, 250));
+  };
+  const offHostedChat = !capabilities().localHandoff && webhooks
+    ? (['telegram', 'slack', 'discord', 'extensions'] as const).map(provider => webhooks.onChatChange(provider, () => emitHostedEvent('chat-configuration-changed')))
+    : [];
+  deps.onDispose?.(() => { for (const off of offChatTopics) off?.(); for (const off of offHostedChat) off(); for (const timer of hostedEventTimers.values()) clearTimeout(timer); hostedEventTimers.clear(); });
   const offWebhookPrepare = contexts.onBeforeRecover(async context => {
     await webhooks?.attach(context, context.id, false);
     return () => webhooks?.detach(context);
@@ -1947,15 +1964,26 @@ export function createAppParts(deps: ServerDeps) {
       return () => { unsubscribe(); clearTimeout(timer); };
     },
   });
-  deps.onDispose?.(() => offExtensionTopic?.());
+  // Hosted cockpits do not open the local extensions topic; the workspace SSE still relays
+  // inventory changes so every tab reconciles its authoritative GET result.
+  const offHostedExtension = !capabilities().localHandoff
+    ? subscribeExtensionChanges(() => emitHostedEvent('extension-inventory-changed'))
+    : () => undefined;
+  deps.onDispose?.(() => { offExtensionTopic?.(); offHostedExtension(); });
   const extensionsUnavailable = () => extensionsUnavailableReason(process.env, capabilities().localHandoff);
+  const extensionHost: ExtensionHostMode = {
+    local: () => capabilities().localHandoff,
+    runtimeAllowed: () => extensionsRuntimeAllowed(process.env, capabilities().localHandoff),
+    // The folder picker's browse root confines and trims hosted folder sources (spec 2026-11-12 §3).
+    browseRoot: async () => capabilities().localHandoff ? null : resolveBrowseRoot(await workspaceBrowseRoot()),
+  };
   // Awaited before run recovery: an extension chat provider must be registered before chat resumes.
   const offExtensionCleanup = contexts.onBeforeRecover(async context => {
-    await restoreProjectExtensions(context, extensionsUnavailable);
+    await restoreProjectExtensions(context, extensionsUnavailable, extensionHost);
     return () => closeProjectExtensions(context);
   });
   // Outside any request, so a rejection here would be unhandled and end the process.
-  void restoreProjectExtensions(bootContext, extensionsUnavailable)
+  void restoreProjectExtensions(bootContext, extensionsUnavailable, extensionHost)
     .catch(error => console.warn(`[cezar] could not restore extensions: ${String(error)}`));
   deps.onDispose?.(async () => {
     offExtensionCleanup();
@@ -9523,7 +9551,7 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', sseRoutes)
     .route('/', githubRoutes)
     .route('/', trackerRoutes)
-    .route('/', extensionRoutes(extensionsUnavailable, () => capabilities().localHandoff))
+    .route('/', extensionRoutes(extensionsUnavailable, extensionHost))
     .route('/', secretsRoutes)
     .route('/', e2eRoutes)
     .route('/', repoRoutes)
