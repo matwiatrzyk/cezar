@@ -1,5 +1,5 @@
 import { extensionChatRouteParamsSchema, chatSchemas, chatOpaqueIdSchema } from '@open-mercato/cezar-contract';
-import { telegramSchemas, slackSchemas, discordSchemas } from '@open-mercato/cezar-contract';
+import { telegramSchemas } from '@open-mercato/cezar-contract';
 import { prepareChatControl } from '../chat/controls.ts';
 import { createChatBindingRoutes, createChatRoutes } from './chat-routes.ts';
 import { ChatBindings } from '../chat/bindings.ts';
@@ -295,7 +295,6 @@ import {
 import { newestSubjectRun, parseSubjectQuery, resolveImpactSubject, subjectStale } from '../impact/launch.ts';
 import { listProjectAssets } from '../runs/project-assets.ts';
 import type { RunArtifact } from '@open-mercato/cezar-contract';
-import { apiRunSchema, runRecordSchema } from '@open-mercato/cezar-contract';
 import { ASSESS_IMPACT_WORKFLOW } from '../workflows/templates.ts';
 import { onRunFrames } from './run-frames.ts';
 import {
@@ -1893,8 +1892,6 @@ export function createAppParts(deps: ServerDeps) {
     },
   };
   const telegramBindingRoutes = createChatBindingRoutes('telegram', new ChatBindings(bindingDependencies), telegramSchemas);
-  const slackBindingRoutes = createChatBindingRoutes('slack', new ChatBindings({ ...bindingDependencies, provider: 'slack' }), slackSchemas);
-  const discordBindingRoutes = createChatBindingRoutes('discord', new ChatBindings({ ...bindingDependencies, provider: 'discord' }), discordSchemas);
   const chatFor = <T,>(select: (service: Awaited<ReturnType<WebhookCoordinator['get']>>, params?: Record<string, string>) => T) =>
     async (raw: string | undefined, params?: Record<string, string>): Promise<T | undefined> => {
       const { id, root, boot } = await resolveVisibleProject(raw);
@@ -1905,8 +1902,6 @@ export function createAppParts(deps: ServerDeps) {
   const chatUnavailable = () => chatUnavailableReason(capabilities().localHandoff ? 'local' : 'hosted');
   const validateChatProject = async (raw: string | undefined) => { await resolveVisibleProject(raw); };
   const telegramRoutes = createChatRoutes('telegram', chatFor(service => service.telegram), chatUnavailable, telegramSchemas, validateChatProject);
-  const slackRoutes = createChatRoutes('slack', chatFor(service => service.slack), chatUnavailable, slackSchemas, validateChatProject);
-  const discordRoutes = createChatRoutes('discord', chatFor(service => service.discord), chatUnavailable, discordSchemas, validateChatProject);
   const extensionBindings = createChatBindingRoutes('extension-chat/:extensionId/:providerId',
     params => new ChatBindings({ ...bindingDependencies, provider: `${params.extensionId}/${params.providerId}` }),
     chatSchemas(chatOpaqueIdSchema, chatOpaqueIdSchema, chatOpaqueIdSchema, z.string().min(1)), extensionChatRouteParamsSchema);
@@ -1915,7 +1910,7 @@ export function createAppParts(deps: ServerDeps) {
     chatSchemas(chatOpaqueIdSchema, chatOpaqueIdSchema, chatOpaqueIdSchema, z.string().min(1).max(32768)), validateChatProject);
   // Setup progress needs live updates whenever notifications work, task control or not.
   const chatTopicEnabled = !!webhooks && !chatNotificationsUnavailableReason(capabilities().localHandoff ? 'local' : 'hosted');
-  const offChatTopics = (['telegram', 'slack', 'discord', 'extensions'] as const).map(provider => chatTopicEnabled ? deps.socketHub?.registerTopic(`${provider}-inbound`, {
+  const offChatTopics = (['telegram', 'extensions'] as const).map(provider => chatTopicEnabled ? deps.socketHub?.registerTopic(`${provider}-inbound`, {
     snapshot: async () => ({ changed: true as const }),
     start: publish => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -5886,14 +5881,14 @@ export function createAppParts(deps: ServerDeps) {
   // Additive `usage` field (#348): the latest CPU/RSS/proc-count sample of the
   // run's live process tree — absent for finished runs and when `ps` yields
   // nothing. The stored record itself is never touched.
-  // Project the store record through the wire contract before handing it to Hono. The store
-  // schema deliberately accepts/salvages persistence-only fields; letting that wider type reach
-  // `c.json` makes Hono infer an `unknown` response and erases the typed client surface.
-  const publicRunWire = (run: RunRecord): z.infer<typeof runRecordSchema> =>
-    runRecordSchema.parse(publicRun(publicRunRecord(run)));
-  const withUsage = (run: RunRecord): z.infer<typeof apiRunSchema> => {
+  const withUsage = (run: RunRecord): ReturnType<typeof publicRunRecord> & { usage?: ReturnType<typeof currentUsage> } => {
     const usage = currentUsage(run.id);
-    return apiRunSchema.parse({ ...publicRunWire(run), ...(usage ? { usage } : {}) });
+    const record = publicRunRecord(run);
+    return usage ? { ...record, usage } : record;
+  const withUsage = (run: RunRecord): PublicRun & { usage?: ReturnType<typeof currentUsage> } => {
+    const usage = currentUsage(run.id);
+    const safe = publicRun(run);
+    return usage ? { ...safe, usage } : safe;
   };
 
   // The inbox half of a composer launch (#374). Since the cockpit's "▶ Run"
@@ -6072,7 +6067,8 @@ export function createAppParts(deps: ServerDeps) {
       const run = parsed.data.archived !== false ? archiveRun(c.get('project'), id) : store.setArchived(id, false);
       // Labelled with the button that did it.
       if (run) track(parsed.data.archived !== false ? 'task_archived' : 'task_unarchived', { label: parsed.data.surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRun(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // Pin one task to the top of this project's list, or unpin it (#935). The archive route's
@@ -6085,7 +6081,8 @@ export function createAppParts(deps: ServerDeps) {
       const pinned = pin !== false;
       const run = store.setPinned(c.req.param('id'), pinned);
       if (run) track(pinned ? 'task_pinned' : 'task_unpinned', { label: surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRun(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // The per-task off switch for that resume (the workspace setting is Settings → Resources).
@@ -6103,7 +6100,8 @@ export function createAppParts(deps: ServerDeps) {
       // No body: opening a thread marks it read, full stop. Stamps `seenAt = now` and
       // returns the updated record (which also rides the `run` SSE via `touch`).
       const run = c.get('project').store.setRead(c.req.param('id'));
-      return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRun(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs/:id/unread', (c) => {
@@ -6111,7 +6109,8 @@ export function createAppParts(deps: ServerDeps) {
       // receipt is the whole action, so there is nothing to say about it. Sits under
       // `/runs/:id/`, so the `read-all` registration-order caveat above does not apply.
       const run = c.get('project').store.setUnread(c.req.param('id'));
-      return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRun(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs', jsonZodValidator(createRunInputSchema), async (c) => {
@@ -6278,11 +6277,16 @@ export function createAppParts(deps: ServerDeps) {
         // The entry points at the first variant — the thread the composer navigates to.
         const first = runs[0];
         if (parsed.data.todoId && first) await noteTodoStarted(dataDir, parsed.data.todoId, first.id);
-        return c.json({ runs: runs.map(publicRunWire) }, 201);
+        return c.json({ runs: runs.map(publicRunRecord) }, 201);
       }
       const run = manager.startRun(workflow, input);
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
-      return c.json(publicRunWire(store.getRun(run.id) ?? run), 201);
+      return c.json(publicRunRecord(store.getRun(run.id) ?? run), 201);
+        return c.json({ runs: runs.map(publicRun) }, 201);
+      }
+      const run = manager.startRun(workflow, input);
+      if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
+      return c.json(publicRun(store.getRun(run.id) ?? run), 201);
     })
 
     .get('/runs/:id', (c) => {
@@ -6379,7 +6383,8 @@ export function createAppParts(deps: ServerDeps) {
         });
       }
       const updated = store.getRun(id);
-      return c.json(updated && publicRunWire(updated));
+      return c.json(updated && publicRunRecord(updated));
+      return c.json(updated && publicRun(updated));
     })
 
     .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
@@ -6404,7 +6409,8 @@ export function createAppParts(deps: ServerDeps) {
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       if (!manager.promote(id)) return c.json({ error: 'run is not queued' }, 409);
       const run = store.getRun(id);
-      return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRun(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // "Start now": jump a queued run past the `maxParallel` cap.
@@ -7753,7 +7759,8 @@ export function createAppParts(deps: ServerDeps) {
           deviceSid: deviceSid(c.req.header('x-cezar-sid')),
         });
         await markStarted(dataDir, id, run.id);
-        return c.json({ run: publicRunWire(run) }, 201);
+        return c.json({ run: publicRunRecord(run) }, 201);
+        return c.json({ run: publicRun(run) }, 201);
       },
     );
 
@@ -7839,7 +7846,8 @@ export function createAppParts(deps: ServerDeps) {
           if (event.seq > maxSeq) await writeEvent(event);
         }
         const run = store.getRun(id);
-        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRunWire(run)) });
+        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRunRecord(run)) });
+        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRun(run)) });
 
         while (!stream.aborted) {
           await stream.writeSSE({ event: 'ping', data: '' });
@@ -9494,8 +9502,6 @@ export function createAppParts(deps: ServerDeps) {
 
   const v1 = new Hono<ProjectApiEnv>()
     .route('/', telegramRoutes)
-    .route('/', slackRoutes)
-    .route('/', discordRoutes)
     .route('/', extensionChatRoutes)
     .use('*', resolveProjectScope)
     .route('/', launchKeyRoutes)
@@ -10516,8 +10522,6 @@ export function createAppParts(deps: ServerDeps) {
   // resolve, and is the CORS-open discovery route — it must not sit behind the resolver.
   app
     .route(V1_PREFIX, telegramBindingRoutes)
-    .route(V1_PREFIX, slackBindingRoutes)
-    .route(V1_PREFIX, discordBindingRoutes)
     .route(V1_PREFIX, extensionBindings)
     .route(V1_PREFIX, globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff));
   return {
@@ -10525,9 +10529,6 @@ export function createAppParts(deps: ServerDeps) {
     v1,
     workspaceV1,
     globalV1,
-    telegramBindingRoutes,
-    slackBindingRoutes,
-    discordBindingRoutes,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
       // Last, so every route above still wins. Any other GET gets the cockpit shell:
@@ -10555,13 +10556,6 @@ type MergeSchemas<A extends Schema, B extends Schema> = {
     : K extends keyof B ? B[K] : never;
 };
 type AppParts = ReturnType<typeof createAppParts>;
-type BindingSchemas = MergeSchemas<
-  PrefixSchema<SchemaOf<AppParts['telegramBindingRoutes']>, typeof V1_PREFIX>,
-  MergeSchemas<
-    PrefixSchema<SchemaOf<AppParts['slackBindingRoutes']>, typeof V1_PREFIX>,
-    PrefixSchema<SchemaOf<AppParts['discordBindingRoutes']>, typeof V1_PREFIX>
-  >
->;
 type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
 type GlobalV1Schema = SchemaOf<AppParts['globalV1']>;
@@ -10578,10 +10572,7 @@ export type ServerApp = Hono<
       PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>,
       PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
     >,
-    MergeSchemas<
-      MergeSchemas<PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>, PrefixSchema<GlobalV1Schema, typeof V1_PREFIX>>,
-      BindingSchemas
-    >
+    MergeSchemas<PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>, PrefixSchema<GlobalV1Schema, typeof V1_PREFIX>>
   >,
   '/'
 >;

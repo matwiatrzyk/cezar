@@ -271,13 +271,11 @@ export class ApiError extends Error {
   readonly runIds?: import('@open-mercato/cezar-api-client').DeferredAlreadyStarted['runIds']
   /** `POST /api/workflows`: the file is already there — the caller may retry with `overwrite`. */
   readonly exists?: boolean
-  /** The machine-readable `{ code }` some families pair with `error` (chat routes: `rate_limited`, `bot_conflict`). */
-  readonly code?: string
 
   constructor(
     status: number,
     message: string,
-    extras: { manual?: string; command?: string; exists?: boolean; code?: string; runIds?: import('@open-mercato/cezar-api-client').DeferredAlreadyStarted['runIds']; cause?: unknown } = {},
+    extras: { manual?: string; command?: string; exists?: boolean; runIds?: import('@open-mercato/cezar-api-client').DeferredAlreadyStarted['runIds']; cause?: unknown } = {},
   ) {
     super(message, extras.cause !== undefined ? { cause: extras.cause } : undefined)
     this.name = 'ApiError'
@@ -285,7 +283,6 @@ export class ApiError extends Error {
     this.manual = extras.manual
     this.command = extras.command
     this.exists = extras.exists
-    this.code = extras.code
     this.runIds = extras.runIds
   }
 }
@@ -330,7 +327,6 @@ function errorFor(status: number, statusText: string, body: string): ApiError {
     manual: str(json.manual),
     command: str(json.command),
     exists: typeof json.exists === 'boolean' ? json.exists : undefined,
-    code: str(json.code),
   })
 }
 
@@ -3499,7 +3495,7 @@ export async function editRunTags(id: string, delta: RunTagsDeltaInput): Promise
   )
 }
 /** Provider administration keeps project scope explicit and orphan recovery workspace-wide. */
-function createChatApi(provider: 'telegram' | 'slack' | 'discord') { return {
+function createChatApi(provider: 'telegram') { return {
   bindings: async (signal?: AbortSignal) => unwrap(await cez.api.v1[provider]['bot-bindings'].$get({}, { init: { signal } }), `/${provider}/bot-bindings`),
   releaseBinding: async (botId: string, expectedRevision: string) => unwrap(await cez.api.v1[provider]['bot-bindings'][':botId'].$delete({ param: { botId }, query: { expectedRevision, confirmOrphanRelease: 'true' } }), `/${provider}/bot-bindings`),
   list: async (projectId: string, signal?: AbortSignal) => unwrap(await cez.api.v1.p[':projectId'][provider].$get({ param: { projectId } }, { init: { signal } }), `/${provider}`),
@@ -3517,8 +3513,6 @@ function createChatApi(provider: 'telegram' | 'slack' | 'discord') { return {
   },
 } }
 export const telegramApi = createChatApi('telegram')
-export const slackApi = createChatApi('slack')
-export const discordApi = createChatApi('discord')
 
 export function createExtensionChatApi(extensionId: string, providerId: string) { return {
   bindings: async (signal?: AbortSignal) => unwrap(await cez.api.v1['extension-chat'][':extensionId'][':providerId']['bot-bindings'].$get({ param: { extensionId, providerId } }, { init: { signal } }), `/${extensionId}/${providerId}/bot-bindings`),
