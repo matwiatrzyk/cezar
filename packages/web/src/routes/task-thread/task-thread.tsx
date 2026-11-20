@@ -66,6 +66,7 @@ import {
   buildTranscriptRows,
   mainTranscriptSections,
   placeArtifactRows,
+  firstTurnScopeOf,
   quoteOwnerOf,
   useQuoteJump,
   type TranscriptMessageActions,
@@ -441,6 +442,7 @@ export function ThreadView({
           quoteCapture={quoteCapture}
           onQuoteDismiss={onQuoteDismiss}
           onJump={onJumpToQuote}
+          {...(history?.hasOlder ? {} : { firstTurnScope: firstTurnScopeOf(thread.turns.map((turn) => turn.id)) })}
         />
 
         {thread.turns.length === 0 ? (

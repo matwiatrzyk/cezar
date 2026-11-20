@@ -39,6 +39,14 @@ describe('message quotes', () => {
     })
   })
 
+  it('labels and parses the reply to the task in a task, and not in the manager chat', () => {
+    const reply: MessageQuote = { ...prose, id: 'r', ref: 0, role: 'assistant', body: '' }
+    const text = formatMessageQuotes([reply])
+    expect(text).toContain('- From your reply to the task:')
+    expect(parseQuotesMessage(text)?.items[0]).toMatchObject({ role: 'assistant', ref: 0 })
+    expect(formatMessageQuotes([reply], { taskDescription: false })).toContain('- From your message #0:')
+  })
+
   it('labels a manager chat seq 0 as a message, not the task description', () => {
     const first: MessageQuote = { ...prose, id: 'm0', ref: 0, role: 'user', body: '' }
     const text = withMessageQuotes('', [first, { ...prose, ref: 0 }], { taskDescription: false })

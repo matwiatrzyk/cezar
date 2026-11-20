@@ -41,4 +41,13 @@ describe('QuoteCards', () => {
     expect(screen.getByText('From your earlier message #0')).toBeTruthy()
     expect(screen.queryByText('From the task description')).toBeNull()
   })
+
+  it('reads an assistant quote with ref 0 as the reply to the task, in a task only', () => {
+    const reply = { ...quote('assistant', 'reply'), ref: 0, rowKey: 'turn-fallback-reply' }
+    const task = render(<QuoteCards quotes={[reply]} onJump={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Jump to message: From the reply to the task' })).toBeTruthy()
+    task.unmount()
+    render(<QuoteCards quotes={[reply]} onJump={vi.fn()} canJump={(item) => item.ref !== undefined} />)
+    expect(screen.getByText('From assistant message #0')).toBeTruthy()
+  })
 })

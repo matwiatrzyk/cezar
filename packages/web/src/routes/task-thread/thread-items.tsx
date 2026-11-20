@@ -385,7 +385,10 @@ function QuoteBody({ role, source, children }: { role: MessageQuote['role']; sou
  *  resolves the exact row once that turn is paged in (`quoteTargetRowKey`). */
 export function withQuoteLocator(quote: MessageQuote): MessageQuote {
   if (quote.rowKey !== undefined || quote.ref === undefined) return quote
-  const rowKey = quote.ref === 0 ? 'task' : quote.role === 'user' ? `turn-seq-${quote.ref}:user` : `turn-seq-${quote.ref}`
+  // Assistant ref 0 is the reply to the task: no row key until the oldest page is in.
+  const rowKey = quote.role === 'assistant'
+    ? quote.ref === 0 ? 'turn-fallback-reply' : `turn-seq-${quote.ref}`
+    : quote.ref === 0 ? 'task' : `turn-seq-${quote.ref}:user`
   return { ...quote, rowKey }
 }
 

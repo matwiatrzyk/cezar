@@ -159,14 +159,10 @@ describe('quote a fragment of a message', () => {
   it('task thread: select, Quote, note on the chip, send, card, jump back', async () => {
     browser.goto(`${baseUrl}/tasks/${runId}`)
     browser.waitForFunction(`document.querySelector('${TASK_COMPOSER}') !== null`)
-    // The reply to the task itself sits in a `turn-fallback-1` section with no `#n`, so its card
-    // has no jump (reported, not pinned here). A follow-up turn's reply carries one.
-    browser.fill(TASK_COMPOSER, 'Please continue.')
-    browser.click('[aria-label="Send"]')
-    const quotable = '[data-slot="assistant-message"] [data-quote-body][data-quote-ref]'
+    // The agent's reply to the task: the most common quote. It has no seq of its own and quotes
+    // as ref 0, "the reply to the task".
+    const quotable = '[data-slot="assistant-message"] [data-quote-body][data-quote-ref="0"]'
     browser.waitForFunction(`document.querySelector('${quotable}') !== null`)
-    await waitForStatus(baseUrl, runId, ['waiting'])
-    const ref = String(browser.evaluate(`document.querySelector('${quotable}').dataset.quoteRef`))
 
     const selected = selectWords(quotable)
     expect(selected.trim().length).toBeGreaterThan(0)
@@ -184,7 +180,7 @@ describe('quote a fragment of a message', () => {
 
     browser.waitForFunction(`document.querySelector('[data-slot="quote-card"]') !== null`)
     const card = browser.text('[data-slot="quote-card"]')
-    expect(card).toContain(`From assistant message #${ref}`)
+    expect(card).toContain('From the reply to the task')
     expect(card).toContain(selected.trim().slice(0, 12))
     expect(card).toContain(NOTE)
     await waitForStatus(baseUrl, runId, ['waiting'])
@@ -193,7 +189,7 @@ describe('quote a fragment of a message', () => {
     browser.evaluate(`document.querySelector('[data-slot="quote-card"]').scrollIntoView({ block: 'end' })`)
     clickJump('')
     browser.waitForFunction(`document.querySelector('[data-slot="assistant-message"][data-jump-highlight]')
-      ?.closest('[data-row-key]')?.dataset.rowKey.startsWith('turn-seq-${ref}:') === true`)
+      ?.closest('[data-row-key]')?.dataset.rowKey.startsWith('turn-fallback-') === true`)
     browser.screenshot(`${artifactsDir}/quote-fragments-task-jump.png`, { viewport: true })
   }, 120_000)
 

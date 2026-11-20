@@ -6,6 +6,7 @@ const hasRowKey = (quote: MessageQuote) => Boolean(quote.rowKey)
 
 function sourceLabel(quote: MessageQuote, taskDescription: boolean): string {
   if (taskDescription && quote.role === 'user' && quote.ref === 0) return 'From the task description'
+  if (taskDescription && quote.role === 'assistant' && quote.ref === 0) return 'From the reply to the task'
   const label = quote.role === 'assistant' ? 'From assistant message' : 'From your earlier message'
   return quote.ref === undefined ? label : `${label} #${quote.ref}`
 }

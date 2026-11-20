@@ -120,6 +120,19 @@ describe('transcript adapters and row building', () => {
     expect(quoteTargetRowKey(rows, { role: 'assistant', ref: 4, rowKey: 'turn-seq-4', excerpt: 'old column' })).toBe('turn-seq-4:m2')
   })
 
+  it('resolves the reply to the task (assistant ref 0) to the first seq-less turn', () => {
+    const rows = buildTranscriptRows([
+      { id: 'task', userMessageKey: 'task', userMessage: { text: 'Do it' }, entries: [] },
+      { id: 'turn-fallback-1', entries: [{ kind: 'message', id: 'a1', role: 'assistant', text: 'Done: the first reply.' }] },
+      { id: 'turn-seq-9', userMessageKey: 'turn-seq-9:user', userMessage: { text: 'More' }, entries: [{ kind: 'message', id: 'a2', role: 'assistant', text: 'Second' }] },
+    ], 'r1')
+    // A sent card's locator matches no row, so the jump resolves it (and pages back first).
+    expect(quoteTargetRowKey(rows, { role: 'assistant', ref: 0, rowKey: 'turn-fallback-reply', excerpt: 'first reply' })).toBe('turn-fallback-1:a1')
+    expect(quoteTargetRowKey(rows, { role: 'user', ref: 0 })).toBe('task')
+    // A window that starts mid-history has no first turn to land on.
+    expect(quoteTargetRowKey(rows.filter((row) => row.scope !== 'turn-fallback-1'), { role: 'assistant', ref: 0, excerpt: 'x' })).toBeUndefined()
+  })
+
   it('preserves initial images, queued messages, turn messages, and established row keys', () => {
     const state: ThreadState = {
       turns: [
@@ -727,6 +740,14 @@ describe('quoting in the transcript', () => {
     const bodies = [...document.querySelectorAll<HTMLElement>('[data-quote-body]')]
     expect(bodies.map((body) => body.textContent)).toEqual(['Question', 'Top-level answer'])
     expect(bodies.every((body) => body.dataset.quoteOwner === 'r1:main' && body.dataset.quoteRef === '3')).toBe(true)
+  })
+
+  it('gives the reply to the task ref 0 only once the oldest page is loaded', () => {
+    const sections: TranscriptSection[] = [{ id: 'turn-fallback-1', entries: [{ kind: 'message', id: 'a1', role: 'assistant', text: 'First reply' }] }]
+    const view = render(<SessionTranscript runId="r1" viewId="main" sections={sections} mode="document" onQuote={vi.fn()} />, { wrapper })
+    expect(document.querySelector<HTMLElement>('[data-quote-body]')?.dataset.quoteRef).toBeUndefined()
+    view.rerender(<SessionTranscript runId="r1" viewId="main" sections={sections} mode="document" onQuote={vi.fn()} firstTurnScope="turn-fallback-1" />)
+    expect(document.querySelector<HTMLElement>('[data-quote-body]')?.dataset.quoteRef).toBe('0')
   })
 
   it('marks nothing in a sub-agent panel or a transcript that takes no quotes', () => {

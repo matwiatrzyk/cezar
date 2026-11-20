@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { createContext, memo, useCallback, useContext, useMemo, useRef, type ReactNode } from 'react'
 
 import type { ApiRun, RunArtifact, UiMessageItem, UiReasoningItem, UiToolItem } from '@open-mercato/cezar-api-client'
 import type { MessageQuote } from '@/lib/message-quotes'
@@ -111,6 +111,9 @@ export interface SessionTranscriptProps {
   /** The toolbar was closed (Esc, ✕) without quoting. */
   onQuoteDismiss?: () => void
   onJump?: (quote: MessageQuote) => void
+  /** The section holding the agent's reply to the task (`turn-fallback-1`, no seq), given only
+   *  once the history's oldest page is loaded. Its messages quote as ref 0. */
+  firstTurnScope?: string
 }
 
 /** The `data-quote-owner` a transcript stamps on its quotable bodies. */
@@ -301,6 +304,7 @@ export function SessionTranscript({
   quoteCapture,
   onQuoteDismiss,
   onJump,
+  firstTurnScope,
 }: SessionTranscriptProps) {
   const rowModels = useMemo(
     () => providedRowModels ?? buildTranscriptRows(sections, runId),
@@ -354,6 +358,7 @@ export function SessionTranscript({
 
   return (
     <ThreadCardCache runId={runId}>
+      <FirstTurnScope.Provider value={firstTurnScope}>
       {mode === 'panel' ? (
         <div
           data-slot="transcript-viewport"
@@ -377,8 +382,19 @@ export function SessionTranscript({
       {ownCapture && onQuote ? (
         <SelectionToolbar capture={ownCapture} onQuote={onQuote} onDismiss={dismissQuote} placement={coarse ? 'below' : 'above'} />
       ) : null}
+      </FirstTurnScope.Provider>
     </ThreadCardCache>
   )
+}
+
+/** Read by message rows only: changes once, when the oldest page arrives. */
+const FirstTurnScope = createContext<string | undefined>(undefined)
+
+/** The first turn's scope when it is the agent's reply to the task: it opens before any user
+ *  message, so it has no seq (`turn-fallback-*`). Only meaningful with the oldest page loaded. */
+export function firstTurnScopeOf(turnIds: readonly string[]): string | undefined {
+  const first = turnIds[0]
+  return first?.startsWith('turn-fallback-') ? first : undefined
 }
 
 type QuoteJump = (quote: MessageQuote) => void
@@ -466,13 +482,22 @@ export function quoteTargetRowKey(
 ): string | undefined {
   if (quote.rowKey !== undefined && rows.some((row) => row.key === quote.rowKey)) return quote.rowKey
   if (quote.ref === undefined) return undefined
+  if (quote.ref === 0 && quote.role === 'assistant') {
+    // The reply to the task: the first turn's rows, once the oldest page is loaded.
+    const first = rows.find((row) => row.scope.startsWith('turn-'))?.scope
+    return first?.startsWith('turn-fallback-') ? pickAssistantRow(rows.filter((row) => row.scope === first), quote.excerpt) : undefined
+  }
   if (quote.ref === 0 || quote.role === 'user') {
     const key = quote.ref === 0 ? 'task' : `turn-seq-${quote.ref}:user`
     return rows.some((row) => row.key === key) ? key : undefined
   }
   const scope = `turn-seq-${quote.ref}`
-  const candidates = rows.filter((row) => row.scope === scope && assistantText(row) !== undefined)
-  const firstLine = plainText(quote.excerpt?.split('\n').find((line) => line.trim() !== '') ?? '')
+  return pickAssistantRow(rows.filter((row) => row.scope === scope), quote.excerpt)
+}
+
+function pickAssistantRow(rows: readonly TranscriptRowModel[], excerpt: string | undefined): string | undefined {
+  const candidates = rows.filter((row) => assistantText(row) !== undefined)
+  const firstLine = plainText(excerpt?.split('\n').find((line) => line.trim() !== '') ?? '')
   const exact = firstLine === '' ? undefined : candidates.find((row) => plainText(assistantText(row)!).includes(firstLine))
   return (exact ?? candidates[0])?.key
 }
@@ -514,6 +539,8 @@ export function useQuoteJump({
       const settled = () => {
         const current = rowsRef.current
         if (quote.rowKey !== undefined && current.some((row) => row.key === quote.rowKey)) return true
+        // The reply to the task is only identifiable with the oldest page loaded.
+        if (ref === 0 && quote.role === 'assistant') return false
         return ref !== undefined && turnStartLoaded(current, ref)
       }
       while (!settled() && historyRef.current?.hasOlder) {
@@ -642,9 +669,10 @@ function ThreadEntryRenderer({
   quoteOwner?: string
   onJump?: QuoteJump
 }): ReactNode {
+  const firstTurnScope = useContext(FirstTurnScope)
   switch (entry.kind) {
     case 'message': {
-      const ref = turnRef(scope)
+      const ref = turnRef(scope) ?? (firstTurnScope === scope ? 0 : undefined)
       const quoteSource = quoteOwner !== undefined ? { owner: quoteOwner, ...(ref !== undefined ? { ref } : {}) } : undefined
       return entry.role === 'assistant' ? (
         <AssistantMessage text={entry.text} quoteSource={quoteSource} />

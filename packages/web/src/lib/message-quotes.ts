@@ -38,14 +38,15 @@ function indent(text: string): string {
   return text.split('\n').map((line) => `  ${line}`).join('\n')
 }
 
-/** `taskDescription`: ref 0 of a user quote is the task's prompt. Off in the manager chat, whose
- *  first message is seq 0. */
+/** `taskDescription`: in a task, ref 0 is the task's prompt (user) or the agent's reply to it
+ *  (assistant). Off in the manager chat, whose first message is seq 0. */
 export interface QuoteFormatOptions {
   taskDescription?: boolean
 }
 
 function labelFor(quote: Pick<MessageQuote, 'role' | 'ref'>, taskDescription: boolean): string {
   if (taskDescription && quote.role === 'user' && quote.ref === 0) return 'the task description'
+  if (taskDescription && quote.role === 'assistant' && quote.ref === 0) return 'your reply to the task'
   if (quote.ref === undefined) return quote.role === 'assistant' ? 'your message' : 'my earlier message'
   return quote.role === 'assistant' ? `your message #${quote.ref}` : `my earlier message #${quote.ref}`
 }
@@ -78,6 +79,7 @@ export function formatMessageQuotes(quotes: readonly MessageQuote[], { taskDescr
 
 function headerLabel(text: string): { role: 'assistant' | 'user'; ref?: number } | undefined {
   if (text === 'the task description') return { role: 'user', ref: 0 }
+  if (text === 'your reply to the task') return { role: 'assistant', ref: 0 }
   let match = /^your message(?: #(\d+))?$/.exec(text)
   if (match) return { role: 'assistant', ...(match[1] ? { ref: Number(match[1]) } : {}) }
   match = /^my earlier message(?: #(\d+))?$/.exec(text)
