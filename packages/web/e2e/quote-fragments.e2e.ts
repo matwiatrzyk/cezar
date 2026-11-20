@@ -120,7 +120,7 @@ const addNote = (chipScope: string) => {
 const clickJump = (scope: string) =>
   browser.evaluate(`(() => {
     const button = [...document.querySelectorAll(${JSON.stringify(`${scope} [data-slot="quote-card"] button`)})]
-      .find((el) => el.textContent.trim() === 'Jump to message')
+      .find((el) => /^Jump to message/.test(el.getAttribute('aria-label') ?? el.textContent.trim()))
     if (!button) throw new Error('no Jump to message button')
     button.click()
     return true
