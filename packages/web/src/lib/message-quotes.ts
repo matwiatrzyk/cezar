@@ -1,0 +1,156 @@
+import { formatDiffComments, parseReviewMessage, type DiffComment, type ReviewItem } from '@/routes/task-thread/diff-comments'
+
+/** Maximum rendered text retained for one quote. */
+export const QUOTE_MAX = 2_000
+/** Maximum quote cards carried by one message. */
+export const QUOTES_MAX = 12
+export const QUOTES_HEADING = 'Quoted from the conversation:'
+export const MESSAGE_QUOTES_SURFACE = 'message-quotes'
+
+export interface MessageQuote {
+  id: string
+  ref?: number
+  rowKey?: string
+  role: 'assistant' | 'user'
+  ts?: string
+  excerpt: string
+  code: boolean
+  body: string
+}
+
+function trimBlankEdges(text: string): string {
+  return text.replace(/^(?:[ \t]*\r?\n)+/, '').replace(/\s+$/, '')
+}
+
+export function capQuoteExcerpt(text: string): string {
+  const trimmed = trimBlankEdges(text)
+  return trimmed.length <= QUOTE_MAX ? trimmed : `${trimmed.slice(0, QUOTE_MAX)}…`
+}
+
+function fence(excerpt: string): string {
+  const longest = Math.max(0, ...(excerpt.match(/`+/g) ?? []).map((run) => run.length))
+  const ticks = '`'.repeat(Math.max(3, longest + 1))
+  return `${ticks}\n${trimBlankEdges(excerpt).split('\n').map((line) => line.trimEnd()).join('\n')}\n${ticks}`
+}
+
+function indent(text: string): string {
+  return text.split('\n').map((line) => `  ${line}`).join('\n')
+}
+
+function labelFor(quote: Pick<MessageQuote, 'role' | 'ref'>): string {
+  if (quote.ref === 0) return 'the task description'
+  if (quote.ref === undefined) return quote.role === 'assistant' ? 'your message' : 'my earlier message'
+  return quote.role === 'assistant' ? `your message #${quote.ref}` : `my earlier message #${quote.ref}`
+}
+
+/** Applies the same bounds used by the draft surface: first occurrence wins. */
+export function normalizeMessageQuotes(quotes: readonly MessageQuote[]): MessageQuote[] {
+  const seen = new Set<string>()
+  const out: MessageQuote[] = []
+  for (const quote of quotes) {
+    const excerpt = capQuoteExcerpt(quote.excerpt)
+    const key = `${quote.ref ?? ''}\u0000${excerpt}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ ...quote, excerpt })
+    if (out.length === QUOTES_MAX) break
+  }
+  return out
+}
+
+/** Formats the stable, plain-Markdown block attached to a sent message. */
+export function formatMessageQuotes(quotes: readonly MessageQuote[]): string {
+  if (quotes.length === 0) return ''
+  const blocks = normalizeMessageQuotes(quotes).map((quote) => {
+    const excerpt = quote.code ? fence(quote.excerpt) : quote.excerpt.split('\n').map((line) => `> ${line}`).join('\n')
+    const note = quote.body.trim()
+    return `- From ${labelFor(quote)}:\n\n${indent(excerpt)}${note === '' ? '' : `\n\n${indent(note)}`}`
+  })
+  return `${QUOTES_HEADING}\n\n${blocks.join('\n\n')}`
+}
+
+function headerLabel(text: string): { role: 'assistant' | 'user'; ref: number } | undefined {
+  if (text === 'the task description') return { role: 'assistant', ref: 0 }
+  let match = /^your message(?: #(\d+))?$/.exec(text)
+  if (match) return { role: 'assistant', ...(match[1] ? { ref: Number(match[1]) } : {}) }
+  match = /^my earlier message(?: #(\d+))?$/.exec(text)
+  if (match) return { role: 'user', ...(match[1] ? { ref: Number(match[1]) } : {}) }
+  return undefined
+}
+
+/** Reads only the quote block owned by this feature; unknown text remains ordinary Markdown. */
+export function parseQuotesMessage(text: string): { lead: string; items: MessageQuote[] } | undefined {
+  const at = text.indexOf(`${QUOTES_HEADING}\n\n`)
+  if (at === -1 || (at > 0 && text[at - 1] !== '\n')) return undefined
+  const lead = text.slice(0, at).trim()
+  const lines = text.slice(at + QUOTES_HEADING.length + 2).split('\n')
+  const items: MessageQuote[] = []
+  let i = 0
+  while (i < lines.length) {
+    const match = /^- From (.+):$/.exec(lines[i] ?? '')
+    if (!match) {
+      if ((lines[i] ?? '').trim() === '') { i++; continue }
+      return undefined
+    }
+    const source = headerLabel(match[1]!)
+    if (!source) return undefined
+    i++
+    const content: string[] = []
+    while (i < lines.length && !/^- From .+:$/.test(lines[i] ?? '')) {
+      content.push((lines[i] ?? '').replace(/^ {2}/, ''))
+      i++
+    }
+    while (content[0]?.trim() === '') content.shift()
+    while (content.at(-1)?.trim() === '') content.pop()
+    let excerpt = ''
+    let code = false
+    const opening = /^(`{3,})\s*$/.exec(content[0] ?? '')
+    if (opening) {
+      code = true
+      const close = content.findIndex((line, index) => index > 0 && line.trim() === opening[1])
+      excerpt = content.slice(1, close === -1 ? undefined : close).join('\n')
+      content.splice(0, close === -1 ? content.length : close + 1)
+    } else {
+      const quoted: string[] = []
+      while (content[0]?.startsWith('> ')) quoted.push(content.shift()!.slice(2))
+      excerpt = quoted.join('\n')
+    }
+    while (content[0]?.trim() === '') content.shift()
+    items.push({ id: `quote-${items.length + 1}`, ...source, excerpt, code, body: content.join('\n').trim() })
+  }
+  return items.length > 0 ? { lead, items } : undefined
+}
+
+export function parseMessageQuotes(text: string): MessageQuote[] {
+  return parseQuotesMessage(text)?.items ?? []
+}
+
+/** Adds quotes after typed text, retaining slash-command semantics. */
+export function withMessageQuotes(text: string, quotes: readonly MessageQuote[]): string {
+  const block = formatMessageQuotes(quotes)
+  return block === '' ? text : text.trim() === '' ? block : `${text}\n\n${block}`
+}
+
+/** Composes the two cockpit-owned blocks in the wire order: typed text, quotes, then review. */
+export function withMessageQuotesAndReview(
+  text: string,
+  quotes: readonly MessageQuote[],
+  comments: readonly DiffComment[],
+): string {
+  const quoted = withMessageQuotes(text, quotes)
+  const review = formatDiffComments(comments)
+  return review === '' ? quoted : quoted.trim() === '' ? review : `${quoted}\n\n${review}`
+}
+
+/** Parses both blocks in either direction, returning the typed lead and both item lists. */
+export function parseMessageWithQuotesAndReview(text: string): {
+  lead: string
+  quotes: MessageQuote[]
+  comments: ReviewItem[]
+} | undefined {
+  const review = parseReviewMessage(text)
+  const withoutReview = review?.lead ?? text
+  const quotes = parseQuotesMessage(withoutReview)
+  if (!review && !quotes) return undefined
+  return { lead: quotes?.lead ?? withoutReview, quotes: quotes?.items ?? [], comments: review?.items ?? [] }
+}
