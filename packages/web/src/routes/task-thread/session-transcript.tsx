@@ -1,6 +1,7 @@
 import { memo, useMemo, type ReactNode } from 'react'
 
 import type { ApiRun, RunArtifact, UiMessageItem, UiReasoningItem, UiToolItem } from '@open-mercato/cezar-api-client'
+import type { MessageQuote } from '@/lib/message-quotes'
 import { sameData } from '@/lib/same-data'
 
 import { byNewest } from '../task-assets/assets-model'
@@ -100,6 +101,7 @@ export interface SessionTranscriptProps {
   /** Reuse rows already derived by the main view; panel callers can omit this. */
   rowModels?: readonly TranscriptRowModel[]
   onQuote?: (capture: QuoteCapture) => void
+  onJump?: (quote: MessageQuote) => void
 }
 
 /** The main run record plus reduced turns, without rendering or backend inspection. */
@@ -284,6 +286,7 @@ export function SessionTranscript({
   renderMode,
   rowModels: providedRowModels,
   onQuote,
+  onJump,
 }: SessionTranscriptProps) {
   const rowModels = useMemo(
     () => providedRowModels ?? buildTranscriptRows(sections, runId),
@@ -292,6 +295,10 @@ export function SessionTranscript({
   const internalScroll = useThreadScroll(`${runId}:${viewId}`, { surface: mode })
   const controls = scrollControls ?? internalScroll
   const capture = useMessageSelection(onQuote ?? (() => {}))
+  const resolveQuote = useMemo(() => (quote: MessageQuote): MessageQuote => {
+    const rowKey = quoteTargetRowKey(rowModels, quote)
+    return rowKey === undefined ? quote : { ...quote, rowKey }
+  }, [rowModels])
   const rows = useMemo<ThreadRow[]>(
     () =>
       rowModels.map((row) => ({
@@ -302,10 +309,12 @@ export function SessionTranscript({
             row={row}
             actions={messageActions?.[row.key]}
             renderAsk={renderAsk}
+            onJump={onJump}
+            resolveQuote={resolveQuote}
           />
         ),
       })),
-    [messageActions, renderAsk, rowModels, runId],
+    [messageActions, onJump, renderAsk, resolveQuote, rowModels, runId],
   )
   const rowMode = renderMode ?? threadRenderMode('', rows.length)
 
@@ -348,13 +357,17 @@ function TranscriptRow({
   row,
   actions,
   renderAsk,
+  onJump,
+  resolveQuote,
 }: {
   runId: string
   row: TranscriptRowModel
   actions?: TranscriptMessageActions
   renderAsk?: (ask: ThreadAsk) => ReactNode
+  onJump?: (quote: MessageQuote) => void
+  resolveQuote?: (quote: MessageQuote) => MessageQuote
 }) {
-  return renderRowContent(runId, row, actions, renderAsk)
+  return renderRowContent(runId, row, actions, renderAsk, onJump, resolveQuote)
 }
 
 const MemoizedRow = memo(
@@ -363,6 +376,8 @@ const MemoizedRow = memo(
     before.runId === after.runId &&
     before.actions === after.actions &&
     before.renderAsk === after.renderAsk &&
+    before.onJump === after.onJump &&
+    before.resolveQuote === after.resolveQuote &&
     sameData(before.row, after.row),
 )
 
@@ -371,10 +386,12 @@ function renderRowContent(
   row: TranscriptRowModel,
   actions: TranscriptMessageActions | undefined,
   renderAsk: ((ask: ThreadAsk) => ReactNode) | undefined,
+  onJump: ((quote: MessageQuote) => void) | undefined,
+  resolveQuote: ((quote: MessageQuote) => MessageQuote) | undefined,
 ): ReactNode {
   switch (row.content.kind) {
     case 'user-message':
-      return <TranscriptUserBubble runId={runId} message={row.content.message} actions={actions} />
+      return <TranscriptUserBubble runId={runId} message={row.content.message} actions={actions} rowKey={row.key} onJump={onJump} resolveQuote={resolveQuote} />
     case 'day-separator':
       return <DaySeparator ts={row.content.ts} />
     case 'turn-time':
@@ -387,20 +404,42 @@ function renderRowContent(
     case 'artifacts':
       return <ThreadArtifactCards runId={runId} artifacts={row.content.artifacts} />
     case 'block':
-      return <ThreadBlockRenderer block={row.content.block} scope={row.scope} renderAsk={renderAsk} />
+      return <ThreadBlockRenderer block={row.content.block} scope={row.scope} renderAsk={renderAsk} rowKey={row.key} onJump={onJump} resolveQuote={resolveQuote} />
     default:
       return assertNever(row.content)
   }
+}
+
+/** Resolve the compact role/ref identity persisted in a sent quote to a real transcript row. */
+export function quoteTargetRowKey(rows: readonly TranscriptRowModel[], quote: Pick<MessageQuote, 'role' | 'ref' | 'rowKey'>): string | undefined {
+  if (quote.rowKey !== undefined) return quote.rowKey
+  if (quote.ref === undefined) return undefined
+  if (quote.role === 'user') return quote.ref === 0 ? 'task' : `turn-seq-${quote.ref}:user`
+  const scope = `turn-seq-${quote.ref}`
+  return rows.find((row) => row.scope === scope && row.content.kind === 'block' && containsAssistantMessage(row.content.block))?.key
+}
+
+function containsAssistantMessage(block: ThreadBlock): boolean {
+  if (block.kind === 'entry') return block.entry.kind === 'message' && block.entry.role === 'assistant'
+  if (block.kind === 'tool-card') return block.children.some((entry) => entry.kind === 'message' && entry.role === 'assistant')
+  if (block.kind === 'streak') return block.blocks.some(containsAssistantMessage)
+  return false
 }
 
 function TranscriptUserBubble({
   runId,
   message,
   actions,
+  rowKey,
+  onJump,
+  resolveQuote,
 }: {
   runId: string
   message: TranscriptUserMessage
   actions?: TranscriptMessageActions
+  rowKey: string
+  onJump?: (quote: MessageQuote) => void
+  resolveQuote?: (quote: MessageQuote) => MessageQuote
 }) {
   return (
     <UserBubble
@@ -414,6 +453,10 @@ function TranscriptUserBubble({
       removeLabel={actions?.removeLabel}
       draftRunId={actions?.draftSurface !== undefined ? runId : undefined}
       draftSurface={actions?.draftSurface}
+      quoteRef={rowKey === 'task' ? 0 : /^turn-seq-(\d+):user$/.exec(rowKey)?.[1] ? Number(/^turn-seq-(\d+):user$/.exec(rowKey)![1]) : undefined}
+      rowKey={rowKey}
+      onJump={onJump}
+      resolveQuote={resolveQuote}
     />
   )
 }
@@ -422,14 +465,20 @@ const ThreadBlockRenderer = memo(function ThreadBlockRenderer({
   block,
   scope,
   renderAsk,
+  rowKey,
+  onJump,
+  resolveQuote,
 }: {
   block: ThreadBlock
   scope: string
   renderAsk?: (ask: ThreadAsk) => ReactNode
+  rowKey: string
+  onJump?: (quote: MessageQuote) => void
+  resolveQuote?: (quote: MessageQuote) => MessageQuote
 }): ReactNode {
   switch (block.kind) {
     case 'entry':
-      return <ThreadEntryRenderer entry={block.entry} scope={scope} renderAsk={renderAsk} />
+      return <ThreadEntryRenderer entry={block.entry} scope={scope} renderAsk={renderAsk} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
     case 'tool-card':
       return (
         <ToolCard
@@ -437,7 +486,7 @@ const ThreadBlockRenderer = memo(function ThreadBlockRenderer({
           nested={block.children}
           cacheKey={`${scope}:${block.id}`}
           renderNested={(entries, nestedScope) => (
-            <GroupedEntries entries={entries} scope={nestedScope} renderAsk={renderAsk} />
+            <GroupedEntries entries={entries} scope={nestedScope} renderAsk={renderAsk} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
           )}
         />
       )
@@ -447,7 +496,7 @@ const ThreadBlockRenderer = memo(function ThreadBlockRenderer({
       return (
         <ToolStreak count={block.count}>
           {block.blocks.map((inner) => (
-            <ThreadBlockRenderer key={inner.id} block={inner} scope={scope} renderAsk={renderAsk} />
+            <ThreadBlockRenderer key={inner.id} block={inner} scope={scope} renderAsk={renderAsk} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
           ))}
         </ToolStreak>
       )
@@ -460,13 +509,19 @@ function GroupedEntries({
   entries,
   scope,
   renderAsk,
+  rowKey,
+  onJump,
+  resolveQuote,
 }: {
   entries: readonly ThreadEntry[]
   scope: string
   renderAsk?: (ask: ThreadAsk) => ReactNode
+  rowKey: string
+  onJump?: (quote: MessageQuote) => void
+  resolveQuote?: (quote: MessageQuote) => MessageQuote
 }) {
   return groupThreadItems([...entries]).map((block) => (
-    <ThreadBlockRenderer key={block.id} block={block} scope={scope} renderAsk={renderAsk} />
+    <ThreadBlockRenderer key={block.id} block={block} scope={scope} renderAsk={renderAsk} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
   ))
 }
 
@@ -474,17 +529,23 @@ function ThreadEntryRenderer({
   entry,
   scope,
   renderAsk,
+  rowKey,
+  onJump,
+  resolveQuote,
 }: {
   entry: ThreadEntry
   scope: string
   renderAsk?: (ask: ThreadAsk) => ReactNode
+  rowKey: string
+  onJump?: (quote: MessageQuote) => void
+  resolveQuote?: (quote: MessageQuote) => MessageQuote
 }): ReactNode {
   switch (entry.kind) {
     case 'message':
       return entry.role === 'assistant' ? (
-        <AssistantMessage text={entry.text} quoteRef={/^turn-seq-(\d+)/.exec(scope)?.[1] ? Number(/^turn-seq-(\d+)/.exec(scope)![1]) : undefined} />
+        <AssistantMessage text={entry.text} quoteRef={/^turn-seq-(\d+)/.exec(scope)?.[1] ? Number(/^turn-seq-(\d+)/.exec(scope)![1]) : undefined} rowKey={rowKey} onJump={onJump} />
       ) : (
-        <UserBubble text={entry.text} />
+        <UserBubble text={entry.text} quoteRef={/^turn-seq-(\d+)/.exec(scope)?.[1] ? Number(/^turn-seq-(\d+)/.exec(scope)![1]) : undefined} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
       )
     case 'reasoning':
       return <ReasoningItem text={entry.text} />
@@ -516,11 +577,14 @@ function assertNever(value: never): never {
 }
 
 function sameThreadBlockProps(
-  previous: { block: ThreadBlock; scope: string; renderAsk?: (ask: ThreadAsk) => ReactNode },
-  next: { block: ThreadBlock; scope: string; renderAsk?: (ask: ThreadAsk) => ReactNode },
+  previous: { block: ThreadBlock; scope: string; renderAsk?: (ask: ThreadAsk) => ReactNode; rowKey: string; onJump?: (quote: MessageQuote) => void; resolveQuote?: (quote: MessageQuote) => MessageQuote },
+  next: { block: ThreadBlock; scope: string; renderAsk?: (ask: ThreadAsk) => ReactNode; rowKey: string; onJump?: (quote: MessageQuote) => void; resolveQuote?: (quote: MessageQuote) => MessageQuote },
 ): boolean {
   return (
     previous.scope === next.scope &&
+    previous.rowKey === next.rowKey &&
+    previous.onJump === next.onJump &&
+    previous.resolveQuote === next.resolveQuote &&
     sameThreadBlock(previous.block, next.block) &&
     (!containsAsk(next.block) || previous.renderAsk === next.renderAsk)
   )

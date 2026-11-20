@@ -35,7 +35,7 @@ import { isImageAttachmentName, type FileDiff, type ToolKind, type UiToolItem } 
 import { cn } from '@/lib/utils'
 
 import { parseMessageWithQuotesAndReview } from '@/lib/message-quotes'
-import { QuoteCards } from '@/components/quote-selection'
+import { QuoteCards, type MessageQuote } from '@/components/quote-selection'
 import { parseReviewMessage } from './diff-comments'
 import { Markdown } from './markdown'
 import { ReviewCommentsBlock } from './review-comments-block'
@@ -98,6 +98,10 @@ export function UserBubble({
   removeLabel = 'Remove message',
   draftRunId,
   draftSurface,
+  quoteRef,
+  rowKey,
+  onJump,
+  resolveQuote,
 }: {
   text: string
   imageCount?: number
@@ -114,6 +118,10 @@ export function UserBubble({
    *  an editor whose text is restored but stays closed is state the user cannot see. */
   draftRunId?: string
   draftSurface?: string
+  quoteRef?: number
+  rowKey?: string
+  onJump?: (quote: MessageQuote) => void
+  resolveQuote?: (quote: MessageQuote) => MessageQuote
 }) {
   const missing = imageCount - images.length
   const [editing, setEditing] = useState(false)
@@ -292,7 +300,7 @@ export function UserBubble({
         </span>
       ) : null}
       {actionError ? <p role="alert" className="mb-1 text-xs text-danger">{actionError}</p> : null}
-      <UserText text={text} />
+      <UserText text={text} quoteRef={quoteRef} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
       {images.length > 0 ? (
         <span data-slot="user-images" className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
           {/* One list carries both kinds (#950), so the NAME decides how each entry renders: an
@@ -340,32 +348,35 @@ export function UserBubble({
  * tab) renders the review as comment cards under whatever was typed; anything else is the plain
  * Markdown it always was.
  */
-function UserText({ text }: { text: string }) {
+function UserText({ text, quoteRef, rowKey, onJump, resolveQuote }: { text: string; quoteRef?: number; rowKey?: string; onJump?: (quote: MessageQuote) => void; resolveQuote?: (quote: MessageQuote) => MessageQuote }) {
   const parsed = useMemo(() => parseMessageWithQuotesAndReview(text), [text])
   const review = parsed?.comments.length ? { lead: parsed.lead, items: parsed.comments } : parseReviewMessage(text)
-  if (!review && !parsed) return <div data-quote-body data-quote-role="user"><Markdown breaks>{text}</Markdown></div>
+  const quoteBodyProps = {
+    'data-quote-body': '',
+    'data-quote-role': 'user',
+    ...(quoteRef === undefined ? {} : { 'data-quote-ref': String(quoteRef) }),
+    ...(rowKey === undefined ? {} : { 'data-row-key': rowKey }),
+  }
+  if (!review && !parsed) return <div {...quoteBodyProps}><Markdown breaks>{text}</Markdown></div>
   return (
     <>
-      <div data-quote-body data-quote-role="user">
+      <div {...quoteBodyProps}>
         {review?.lead !== '' ? <Markdown breaks>{review?.lead ?? text}</Markdown> : null}
       </div>
       {review?.items.length ? <ReviewCommentsBlock items={review.items} /> : null}
-      {parsed?.quotes.length ? <QuoteCards quotes={parsed.quotes} onJump={(quote) => {
-        if (quote.ref === undefined) return
-        document.querySelector<HTMLElement>(`[data-quote-ref="${quote.ref}"]`)?.closest<HTMLElement>('[data-row-key]')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-      }} /> : null}
+      {parsed?.quotes.length ? <QuoteCards quotes={parsed.quotes.map((quote) => resolveQuote?.(quote) ?? quote)} onJump={onJump} /> : null}
     </>
   )
 }
 
 /** An assistant message item, as markdown. */
-export function AssistantMessage({ text, quoteRef }: { text: string; quoteRef?: number }) {
+export function AssistantMessage({ text, quoteRef, rowKey, onJump }: { text: string; quoteRef?: number; rowKey?: string; onJump?: (quote: MessageQuote) => void }) {
   return (
     <div data-slot="assistant-message" className={cn('group min-w-0 leading-[1.65]', THREAD_PROSE_MEASURE)}>
       {text.trim() !== '' ? (
         <div className="mb-1 flex justify-end"><CopyMessageButton text={text} /></div>
       ) : null}
-      <div data-quote-body data-quote-role="assistant" {...(quoteRef === undefined ? {} : { 'data-quote-ref': String(quoteRef) })}>
+      <div data-quote-body data-quote-role="assistant" {...(quoteRef === undefined ? {} : { 'data-quote-ref': String(quoteRef) })} {...(rowKey === undefined ? {} : { 'data-row-key': rowKey })}>
         <Markdown>{text}</Markdown>
       </div>
     </div>
