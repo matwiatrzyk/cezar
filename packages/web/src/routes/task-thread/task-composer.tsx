@@ -12,7 +12,7 @@ import { useActiveProviderAvailability } from './active-provider'
 import { useDeliverPrompt } from './deliver-prompt'
 import { DiffCommentChips } from './diff-comment-chips'
 import { QuoteChips } from '@/components/quote-selection'
-import { withMessageQuotesAndReview, type MessageQuote } from '@/lib/message-quotes'
+import { messageWithQuotesAndReview } from '@/lib/message-quotes'
 import {
   commentsRideWith,
   slashCommandOf,
@@ -20,6 +20,7 @@ import {
   type DiffComments,
 } from './diff-comments'
 import type { ContinueAction } from './follow-up-engine'
+import type { MessageQuotes } from './message-quotes-store'
 import { useStopRun } from './run-confirm-dialog'
 import { RunEnginePills } from './run-engine'
 import type { Draft } from './thread-draft'
@@ -48,7 +49,7 @@ export function TaskComposer({
   run: ApiRun
   draft: Draft
   diffComments: DiffComments
-  messageQuotes: { quotes: readonly MessageQuote[]; update: (quote: MessageQuote) => void; remove: (id: string) => void; submit: <T>(send: (quotes: readonly MessageQuote[]) => Promise<T>) => Promise<T> }
+  messageQuotes: MessageQuotes
   continueAction: ContinueAction
   getMentionCandidates?: () => string[]
   /** A send started (`true`) or settled (`false`) — for a host that shows the composer only
@@ -72,8 +73,8 @@ export function TaskComposer({
   const hasDiffComments = diffComments.comments.length > 0
   const hasMessageQuotes = messageQuotes.quotes.length > 0
   // Only to tell a registry skill from a backend's own slash command (`commentsRideWith`) —
-  // fetched only while there are comments to protect.
-  const skillCatalog = useSkills(hasDiffComments)
+  // fetched only while there are comments or quotes to protect.
+  const skillCatalog = useSkills(hasDiffComments || hasMessageQuotes)
   // Read defensively: the body is whatever the wire carried, and a non-list must never take the
   // view down — it only means "catalog unknown", which keeps a slash message's comments.
   const skillNames = useMemo(
@@ -129,17 +130,19 @@ export function TaskComposer({
         onSubmit={async (text, images, meta) => {
           // A quick reply never touches the draft: it is not what the box holds, so its success
           // must not clear whatever the user had typed there.
-          if (meta?.quickReply) {
-            return messageQuotes.submit(async (heldQuotes) => deliverPrompt(withMessageQuotesAndReview(text, heldQuotes, []), images))
-          }
+          if (meta?.quickReply) return deliverPrompt(text, images)
           onSendingChange?.(true)
           try {
             return await draft.submit<unknown>(() => {
               if ((hasDiffComments || hasMessageQuotes) && !commentsRideWith(text, skillNames)) {
-                toast(`Diff comments kept — /${slashCommandOf(text)} is a command, so they go with your next message.`)
-                return messageQuotes.submit(async (heldQuotes) => deliverPrompt(withMessageQuotesAndReview(text, heldQuotes, []), images))
+                // A backend command is sent alone: anything appended would become its arguments.
+                const kept = [hasMessageQuotes ? 'Quotes' : '', hasDiffComments ? 'diff comments' : ''].filter(Boolean).join(' and ')
+                toast(`${kept.charAt(0).toUpperCase()}${kept.slice(1)} kept — /${slashCommandOf(text)} is a command, so they go with your next message.`)
+                return deliverPrompt(text, images)
               }
-              return messageQuotes.submit(async (heldQuotes) => diffComments.submit(async (held) => deliverPrompt(withMessageQuotesAndReview(text, heldQuotes, held), images)))
+              return messageQuotes.submit((heldQuotes) =>
+                diffComments.submit((held) => deliverPrompt(messageWithQuotesAndReview(text, heldQuotes, held), images)),
+              )
             })
           } finally {
             onSendingChange?.(false)

@@ -30,12 +30,12 @@ import { useRunGitStep } from '../task-git/run-git-step'
 import { finishTitle } from './run-actions'
 import { useContinuationProvider } from './continuation-provider'
 import { useDeliverPrompt } from './deliver-prompt'
-import { MESSAGE_TEXT_MAX, messageWithReview, type DiffComments } from './diff-comments'
+import type { DiffComment, DiffComments } from './diff-comments'
 import { useDraft } from './thread-draft'
 import { useFinishRun } from './use-finish-run'
 import { writeClipboard } from '@/lib/clipboard'
-import { useMessageQuotes } from './message-quotes-store'
-import { withMessageQuotesAndReview, type MessageQuote } from '@/lib/message-quotes'
+import type { MessageQuotes } from './message-quotes-store'
+import { messageWithQuotesAndReview, type MessageQuote } from '@/lib/message-quotes'
 
 /**
  * The review gate (spec 009, §"Task thread" review bullet) on the new surface — cezar's core
@@ -81,20 +81,23 @@ export function ReviewPanel({ run, diffComments, messageQuotes }: { run: ApiRun;
 
 // ---- notes + exits --------------------------------------------------------------------------
 
-type MessageQuotes = {
-  quotes: readonly MessageQuote[]
-  submit: <T>(send: (quotes: readonly MessageQuote[]) => Promise<T>) => Promise<T>
+// No quotes without a host store: a store of its own here would compete with ThreadView's.
+const NO_QUOTES: MessageQuotes = {
+  ready: true,
+  quotes: [],
+  add: () => false,
+  update: () => false,
+  remove: () => {},
+  submit: (send) => send([]),
 }
 
-function ReviewActions({ run, diffComments, messageQuotes: providedQuotes }: { run: ApiRun; diffComments?: DiffComments; messageQuotes?: MessageQuotes }) {
+function ReviewActions({ run, diffComments, messageQuotes = NO_QUOTES }: { run: ApiRun; diffComments?: DiffComments; messageQuotes?: MessageQuotes }) {
   const queryClient = useQueryClient()
   const notesRef = useRef<HTMLTextAreaElement>(null)
   // Review notes are the second-longest thing anyone types into a task, and they are typed while
   // reading a diff — the exact moment a user opens another task to compare (#939). Kept in the
   // draft store like the composer: restored on return, cleared only when the notes go back.
   const draft = useDraft(run.id, 'review-notes')
-  const storedQuotes = useMessageQuotes(run.id)
-  const messageQuotes = providedQuotes ?? storedQuotes
   const notes = draft.text
   const setNotes = draft.setText
   const [manual, setManual] = useState<string | null>(null)
@@ -122,14 +125,9 @@ function ReviewActions({ run, diffComments, messageQuotes: providedQuotes }: { r
       // and a rejected send-back leaves them in the box AND in the store.
       // The line comments go with the notes, and are dropped on the same terms: only once the
       // send-back has landed.
-      const deliver = async (held: Parameters<typeof messageWithReview>[1], heldQuotes: readonly MessageQuote[]) => {
-        // Checked against the cap with the prefix it actually goes out with.
-        const message = `Review feedback:\n${withMessageQuotesAndReview(text, heldQuotes, held)}`
-        if (message.length > MESSAGE_TEXT_MAX) {
-          throw new Error('Too long with the diff comments attached — shorten the notes or remove some comments.')
-        }
-        return deliverPrompt(message, [])
-      }
+      // Checked against the cap with the prefix it actually goes out with.
+      const deliver = async (held: readonly DiffComment[], heldQuotes: readonly MessageQuote[]) =>
+        deliverPrompt(messageWithQuotesAndReview(text, heldQuotes, held, 'Review feedback:\n'), [])
       return draft.submit(() => messageQuotes.submit((heldQuotes) => diffComments ? diffComments.submit((held) => deliver(held, heldQuotes)) : deliver([], heldQuotes)))
     },
     onSuccess: (result) => {
@@ -158,10 +156,11 @@ function ReviewActions({ run, diffComments, messageQuotes: providedQuotes }: { r
   const openDraftPr = () => (git.byAgent ? git.onAction('create-draft-pr') : draftPr.mutate())
 
   const commentCount = diffComments?.comments.length ?? 0
+  const quoteCount = messageQuotes.quotes.length
   const submitNotes = () => {
     const text = notes.trim()
-    // Drafted line comments are feedback on their own.
-    if (text.length === 0 && commentCount === 0) {
+    // Drafted line comments and quotes are feedback on their own.
+    if (text.length === 0 && commentCount === 0 && quoteCount === 0) {
       // Legacy `alertBar('Write what to change first.')` + focus.
       toast('Write what to change first.')
       notesRef.current?.focus()
