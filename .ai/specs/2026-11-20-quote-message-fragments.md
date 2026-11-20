@@ -106,8 +106,12 @@ interface MessageQuote {
   toolbar says "Quote (first 2000 characters)".
 - The same `ref` and excerpt twice adds nothing, silently. A 13th quote is refused with a
   toast, "Up to 12 quotes per message — send these first.", and `add` returns `false`.
-- A quote from a turn with no source seq (`turn-fallback-<n>`, old recordings) has no stable
-  `ref`. It is still quotable and is sent without the `#n`. Its card has no jump.
+- The agent's reply to the task opens before any user message, so its turn has no source seq
+  (`turn-fallback-1`). Once the history's oldest page is loaded (and the fallback replay is not
+  truncated), its messages quote as assistant ref 0, `your reply to the task`; the jump pages back
+  to the oldest page and lands on that first turn. Any other turn with no seq (old recordings, a
+  window that starts mid-history) has no stable `ref`: it is sent without the `#n` and its card
+  has no jump.
 
 ### 3. What the agent receives
 
@@ -130,8 +134,8 @@ Quoted from the conversation:
   ```
 ````
 
-- The label is written from the agent's side: `your message`, `my earlier message`, and
-  `the task description` (task row, no number).
+- The label is written from the agent's side: `your message`, `my earlier message`,
+  `the task description` (task row, no number) and `your reply to the task` (the first turn).
 - **`#n` is the locator, and it has to be in the text.** A sent message is only its text
   (`POST /runs/:id/messages`, the manager's send), so a card can find its source only through
   what the text carries. Diff comments do the same with path and line. The row key itself is not
@@ -184,7 +188,8 @@ Quoted from the conversation:
   button when the host can resolve the source; its accessible name carries the label
   (`Jump to message: From assistant message #412`), so a list of buttons is told apart.
 - Card labels: `From assistant message #n`, `From your earlier message #n`, and, in the task
-  thread only, `From the task description` for a user quote with ref 0. The manager chat's seq 0
+  thread only, `From the task description` for a user quote with ref 0 and `From the reply to
+  the task` for an assistant quote with ref 0. The manager chat's seq 0
   is an ordinary message: a host that passes its own `canJump` gets `taskDescription` off.
 - Task: `UserText` in `thread-items.tsx` gains the second parser. Manager: `manager-user-bubble`
   is a plain `whitespace-pre-wrap` paragraph today, not Markdown, so it gains the same branch and

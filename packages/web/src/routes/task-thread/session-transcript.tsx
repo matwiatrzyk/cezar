@@ -516,7 +516,7 @@ function turnStartLoaded(rows: readonly TranscriptRowModel[], ref: number): bool
 
 /**
  * A sent quote's Jump to message (spec § 5): pages back until the quoted turn is loaded, then
- * reveals the row with the #2218 landing ring. A source that is gone toasts and does not scroll.
+ * reveals the row with the landing ring (issue 2218). A source that is gone toasts and does not scroll.
  */
 export function useQuoteJump({
   rows,

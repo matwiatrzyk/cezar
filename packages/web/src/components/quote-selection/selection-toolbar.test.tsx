@@ -164,6 +164,19 @@ describe('useMessageSelection + SelectionToolbar', () => {
     expect(screen.queryByRole('toolbar')).toBeNull()
   })
 
+  it('on touch, a scroll gesture keeps the capture and a tap elsewhere drops it', async () => {
+    pointer(true)
+    render(<Host onQuote={vi.fn()} chip />)
+    select(screen.getByTestId('text').firstChild!, 0, 5)
+    await selectionChanged()
+    await screen.findByRole('button', { name: 'Quote selection' })
+    // A touch scroll starts with a pointerdown on the transcript but never clicks.
+    fireEvent.pointerDown(screen.getByTestId('text'))
+    expect(screen.getByRole('button', { name: 'Quote selection' })).toBeTruthy()
+    fireEvent.click(screen.getByTestId('text'))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Quote selection' })).toBeNull())
+  })
+
   it('quotes from the touch chip after the tap collapsed the selection', async () => {
     pointer(true)
     const onQuote = vi.fn()

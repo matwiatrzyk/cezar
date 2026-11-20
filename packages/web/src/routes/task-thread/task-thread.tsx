@@ -442,7 +442,7 @@ export function ThreadView({
           quoteCapture={quoteCapture}
           onQuoteDismiss={onQuoteDismiss}
           onJump={onJumpToQuote}
-          {...(history?.hasOlder ? {} : { firstTurnScope: firstTurnScopeOf(thread.turns.map((turn) => turn.id)) })}
+          {...(history?.hasOlder || history?.fallbackTruncated ? {} : { firstTurnScope: firstTurnScopeOf(thread.turns.map((turn) => turn.id)) })}
         />
 
         {thread.turns.length === 0 ? (

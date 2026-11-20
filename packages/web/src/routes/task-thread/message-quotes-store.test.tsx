@@ -7,7 +7,8 @@ import { createQueryClient } from '@/api/query-client'
 import { toast } from '@/components/ui/toaster'
 import type { MessageQuote } from '@/lib/message-quotes'
 
-import { useMessageQuotes } from './message-quotes-store'
+import { useDraftList } from './diff-comments'
+import { parseStoredQuotes, useMessageQuotes } from './message-quotes-store'
 
 vi.mock('@/components/ui/toaster', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/ui/toaster')>()),
@@ -65,6 +66,22 @@ describe('message quote drafts', () => {
     await waitFor(() => expect(b.result.current.quotes).toHaveLength(2))
   })
 
+  it('a send carries only what the host allows and drops only that (cross-window merges can exceed 12)', async () => {
+    // Stored lists are capped on read, so the over-cap list a merge can build is seeded through
+    // the generic store with a tighter sendable rule.
+    statefulServer([Q1, Q2])
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const view = renderHook(() => useDraftList('r1', 'message-quotes', parseStoredQuotes, 'too many', (items) => items.slice(0, 1)), { wrapper })
+    await waitFor(() => expect(view.result.current.items).toHaveLength(2))
+    let carried: string[] = []
+    await act(async () => {
+      await view.result.current.submit(async (held) => { carried = held.map((q) => q.id) })
+    })
+    expect(carried).toEqual(['q1'])
+    await waitFor(() => expect(view.result.current.items.map((q) => q.id)).toEqual(['q2']))
+  })
+
   it('a failed send keeps every quote', async () => {
     const server = statefulServer([Q1, Q2])
     const view = openWindow()
@@ -113,7 +130,7 @@ describe('message quote drafts', () => {
 
     act(() => { added = view.result.current.add(capture('one too many')) })
     expect(added).toBe(false)
-    expect(toast).toHaveBeenCalledWith('Up to 12 quotes per message — send these first.')
+    expect(toast).toHaveBeenCalledWith('Up to 12 quotes per message — send these first.', { tone: 'danger' })
     expect(view.result.current.quotes).toHaveLength(12)
     expect(server.stored()).toHaveLength(12)
   })

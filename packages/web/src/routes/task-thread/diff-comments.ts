@@ -374,6 +374,9 @@ export function useDraftList<T extends DraftItem>(
   surface: string,
   parse: (text: string) => T[],
   tooMany: string,
+  /** What one send may carry. A cross-window merge can exceed a host's own cap, and a send must
+   *  drop only what it carried. */
+  sendable?: (items: T[]) => T[],
 ): DraftList<T> {
   const queryClient = useQueryClient()
   const store = storeFor(queryClient, surface) as unknown as Omit<ListStore, 'lists' | 'base'> & {
@@ -508,7 +511,7 @@ export function useDraftList<T extends DraftItem>(
   // every item exactly where it was, and the chips staying put during the send says so.
   const submit = useCallback(
     async <R>(action: (held: T[]) => Promise<R>): Promise<R> => {
-      const held = current()
+      const held = sendable ? sendable(current()) : current()
       const result = await action(held)
       if (held.length > 0) {
         // Drop what was SENT, as it was sent: an item added meanwhile, or edited after it was
@@ -522,7 +525,7 @@ export function useDraftList<T extends DraftItem>(
       }
       return result
     },
-    [current, write],
+    [current, sendable, write],
   )
 
   // Ready once the list has loaded ONCE: a later background refetch that fails (every send

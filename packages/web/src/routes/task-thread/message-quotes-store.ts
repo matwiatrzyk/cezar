@@ -42,7 +42,7 @@ function newId(): string {
 }
 
 export function useMessageQuotes(runId: string): MessageQuotes {
-  const list = useDraftList(runId, MESSAGE_QUOTES_SURFACE, parseStoredQuotes, 'Too many quotes to keep as a draft — send the ones you have first.')
+  const list = useDraftList(runId, MESSAGE_QUOTES_SURFACE, parseStoredQuotes, 'Too many quotes to keep as a draft — send the ones you have first.', normalizeMessageQuotes)
   const { current, write, remove, submit, items, ready } = list
   const add = useCallback(
     (capture: Omit<MessageQuote, 'id' | 'body'>) => {
@@ -51,7 +51,7 @@ export function useMessageQuotes(runId: string): MessageQuotes {
       // Same key as normalizeMessageQuotes' dedupe.
       if (items.some((q) => q.role === capture.role && q.ref === capture.ref && capQuoteExcerpt(q.excerpt) === excerpt)) return true
       if (items.length >= QUOTES_MAX) {
-        toast(`Up to ${QUOTES_MAX} quotes per message — send these first.`)
+        toast(`Up to ${QUOTES_MAX} quotes per message — send these first.`, { tone: 'danger' })
         return false
       }
       return write(normalizeMessageQuotes([...items, { ...capture, id: newId(), body: '' }]))

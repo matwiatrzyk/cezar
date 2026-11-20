@@ -18,7 +18,8 @@ function isQuoteKey(event: KeyboardEvent): boolean {
 
 /**
  * The last valid capture. A new non-empty selection replaces it; a pointerdown outside every
- * `data-quote-action` element, or its source leaving the DOM, drops it. A collapsed selection
+ * `data-quote-action` element (on touch a tap — a click — so scrolling keeps it), or its source
+ * leaving the DOM, drops it. A collapsed selection
  * drops it too, except on touch: there a tap on the toolbar or the composer chip collapses the
  * selection before `click` (spec 2026-11-20, § 1). `enabled: false` listens to nothing.
  */
@@ -40,16 +41,18 @@ export function useMessageSelection(enabled = true): QuoteCapture | null {
         setCapture(captureFromSelection(selection))
       })
     }
-    const outside = (event: PointerEvent) => {
+    const outside = (event: Event) => {
       const target = event.target instanceof Element ? event.target : null
       if (target?.closest(`[${QUOTE_ACTION_ATTR}]`)) return
       setCapture(null)
     }
+    // A touch scroll starts with a pointerdown but never clicks.
+    const away = isCoarsePointer() ? 'click' : 'pointerdown'
     document.addEventListener('selectionchange', update)
-    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener(away, outside, true)
     return () => {
       document.removeEventListener('selectionchange', update)
-      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener(away, outside, true)
       if (pending.current !== null) cancelAnimationFrame(pending.current)
       pending.current = null
     }
