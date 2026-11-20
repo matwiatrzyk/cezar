@@ -129,13 +129,15 @@ export function TaskComposer({
         onSubmit={async (text, images, meta) => {
           // A quick reply never touches the draft: it is not what the box holds, so its success
           // must not clear whatever the user had typed there.
-          if (meta?.quickReply) return deliverPrompt(text, images)
+          if (meta?.quickReply) {
+            return messageQuotes.submit(async (heldQuotes) => deliverPrompt(withMessageQuotesAndReview(text, heldQuotes, []), images))
+          }
           onSendingChange?.(true)
           try {
             return await draft.submit<unknown>(() => {
               if ((hasDiffComments || hasMessageQuotes) && !commentsRideWith(text, skillNames)) {
                 toast(`Diff comments kept — /${slashCommandOf(text)} is a command, so they go with your next message.`)
-                return deliverPrompt(text, images)
+                return messageQuotes.submit(async (heldQuotes) => deliverPrompt(withMessageQuotesAndReview(text, heldQuotes, []), images))
               }
               return messageQuotes.submit(async (heldQuotes) => diffComments.submit(async (held) => deliverPrompt(withMessageQuotesAndReview(text, heldQuotes, held), images)))
             })

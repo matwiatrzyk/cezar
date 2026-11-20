@@ -291,7 +291,7 @@ export function SessionTranscript({
   )
   const internalScroll = useThreadScroll(`${runId}:${viewId}`, { surface: mode })
   const controls = scrollControls ?? internalScroll
-  const capture = useMessageSelection(onQuote ?? (() => {}))
+  const capture = useMessageSelection()
   const rows = useMemo<ThreadRow[]>(
     () =>
       rowModels.map((row) => ({

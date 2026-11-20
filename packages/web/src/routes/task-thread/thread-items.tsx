@@ -347,7 +347,7 @@ function UserText({ text }: { text: string }) {
   return (
     <>
       <div data-quote-body data-quote-role="user">
-        {review?.lead !== '' ? <Markdown breaks>{review?.lead ?? text}</Markdown> : null}
+        {review?.lead !== '' ? <Markdown breaks>{parsed?.lead ?? review?.lead ?? text}</Markdown> : null}
       </div>
       {review?.items.length ? <ReviewCommentsBlock items={review.items} /> : null}
       {parsed?.quotes.length ? <QuoteCards quotes={parsed.quotes} onJump={(quote) => {
