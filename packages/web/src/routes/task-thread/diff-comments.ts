@@ -560,9 +560,20 @@ export function mergeComments(
   base: readonly DiffComment[],
   removed: ReadonlySet<string> | undefined,
 ): DiffComment[] {
+  return mergeDraftItems(local, server, base, removed)
+}
+
+/** Generic three-way merge shared by every JSON list draft surface. The id/body contract is the
+ * only policy the store needs; quote and design-item metadata remain opaque to it. */
+export function mergeDraftItems<T extends { id: string; body: string }>(
+  local: readonly T[],
+  server: readonly T[],
+  base: readonly T[],
+  removed: ReadonlySet<string> | undefined,
+): T[] {
   const baseById = new Map(base.map((c) => [c.id, c]))
   const serverById = new Map(server.map((c) => [c.id, c]))
-  const out: DiffComment[] = []
+  const out: T[] = []
   for (const comment of local) {
     const atBase = baseById.get(comment.id)
     const onServer = serverById.get(comment.id)
@@ -576,5 +587,5 @@ export function mergeComments(
   }
   const same =
     out.length === local.length && out.every((c, i) => c === local[i] || JSON.stringify(c) === JSON.stringify(local[i]))
-  return same ? (local as DiffComment[]) : out
+  return same ? (local as T[]) : out
 }
