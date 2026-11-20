@@ -43,6 +43,7 @@ import { useMessageQuotes } from './message-quotes-store'
 import type { QuoteCapture } from '@/components/quote-selection'
 import { TaskComposer, TaskDock } from './task-composer'
 import { WorkingIndicator } from './thread-items'
+import { revealQuotedTaskRow } from '@/components/thread-scroller'
 import { useContinueAction } from './follow-up-engine'
 import { useDeliverPrompt } from './deliver-prompt'
 import { AgentsDock } from './agents-dock'
@@ -426,6 +427,7 @@ export function ThreadView({
           renderMode={mode}
           rowModels={rows}
           onQuote={onQuote}
+          onJump={(quote) => { revealQuotedTaskRow(quote, scroll.revealRow) }}
         />
 
         {thread.turns.length === 0 ? (

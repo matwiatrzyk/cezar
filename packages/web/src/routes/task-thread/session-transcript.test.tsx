@@ -15,6 +15,7 @@ import {
   agentTranscriptSections,
   buildTranscriptRows,
   mainTranscriptSections,
+  quoteTargetRowKey,
   type TranscriptSection,
 } from './session-transcript'
 import { clearThreadScrollCaches } from './thread-scroll'
@@ -69,6 +70,22 @@ const asRunEvents = (events: object[]): RunEvent[] =>
   })) as RunEvent[]
 
 describe('transcript adapters and row building', () => {
+  it('resolves sent quote role/ref metadata to stable rows, including rows outside the virtual DOM', () => {
+    const rows = buildTranscriptRows([
+      { id: 'task', userMessage: { text: 'Prompt' }, entries: [] },
+      {
+        id: 'turn-seq-7',
+        userMessage: { text: 'Follow up' },
+        entries: [{ kind: 'message', id: 'answer', role: 'assistant', text: 'Answer' }],
+      },
+    ], 'r1')
+
+    expect(quoteTargetRowKey(rows, { role: 'user', ref: 0 })).toBe('task')
+    expect(quoteTargetRowKey(rows, { role: 'user', ref: 7 })).toBe('turn-seq-7:user')
+    expect(quoteTargetRowKey(rows, { role: 'assistant', ref: 7 })).toBe('turn-seq-7:answer')
+    expect(quoteTargetRowKey(rows, { role: 'assistant', ref: 99 })).toBeUndefined()
+  })
+
   it('preserves initial images, queued messages, turn messages, and established row keys', () => {
     const state: ThreadState = {
       turns: [
