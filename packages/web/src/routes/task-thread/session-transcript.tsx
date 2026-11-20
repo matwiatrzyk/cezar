@@ -23,7 +23,7 @@ import {
   UserBubble,
 } from './thread-items'
 import { ThreadCardCache } from './thread-open-cards'
-import { SelectionToolbar, useMessageSelection, type QuoteCapture } from '@/components/quote-selection'
+import { SelectionToolbar, useCoarsePointer, useMessageSelection, type QuoteCapture } from '@/components/quote-selection'
 import { threadRenderMode } from './thread-scroll'
 import { DaySeparator, TurnTime, localDayKey } from './thread-time'
 import {
@@ -105,8 +105,16 @@ export interface SessionTranscriptProps {
   /** Reuse rows already derived by the main view; panel callers can omit this. */
   rowModels?: readonly TranscriptRowModel[]
   onQuote?: (capture: QuoteCapture) => void
+  /** The host's own `useMessageSelection()` (the task thread shares it with the composer's touch
+   *  chip). Omitted: the transcript listens itself. `null` means no capture. */
+  quoteCapture?: QuoteCapture | null
+  /** The toolbar was closed (Esc, ✕) without quoting. */
+  onQuoteDismiss?: () => void
   onJump?: (quote: MessageQuote) => void
 }
+
+/** The `data-quote-owner` a transcript stamps on its quotable bodies. */
+export const quoteOwnerOf = (runId: string, viewId: string) => `${runId}:${viewId}`
 
 /** The main run record plus reduced turns, without rendering or backend inspection. */
 export function mainTranscriptSections(run: ApiRun, thread: ThreadState): TranscriptSection[] {
@@ -290,6 +298,8 @@ export function SessionTranscript({
   renderMode,
   rowModels: providedRowModels,
   onQuote,
+  quoteCapture,
+  onQuoteDismiss,
   onJump,
 }: SessionTranscriptProps) {
   const rowModels = useMemo(
@@ -299,9 +309,18 @@ export function SessionTranscript({
   const internalScroll = useThreadScroll(`${runId}:${viewId}`, { surface: mode })
   const controls = scrollControls ?? internalScroll
   // Only the main document's top-level messages are quotable; panels are a non-goal (spec § Non-goals).
-  const quoteOwner = mode === 'document' && onQuote !== undefined ? `${runId}:${viewId}` : undefined
-  const capture = useMessageSelection()
+  const quoteOwner = mode === 'document' && onQuote !== undefined ? quoteOwnerOf(runId, viewId) : undefined
+  const ownSelection = useMessageSelection(quoteOwner !== undefined && quoteCapture === undefined)
+  const capture = quoteCapture === undefined ? ownSelection : quoteCapture
   const ownCapture = quoteOwner !== undefined && capture?.source.dataset.quoteOwner === quoteOwner ? capture : null
+  const coarse = useCoarsePointer()
+  // Stable, so a streaming re-render does not re-bind the toolbar's listeners.
+  const onQuoteDismissRef = useRef(onQuoteDismiss)
+  onQuoteDismissRef.current = onQuoteDismiss
+  const dismissQuote = useCallback(() => {
+    window.getSelection()?.removeAllRanges()
+    onQuoteDismissRef.current?.()
+  }, [])
   // A stable identity, so a caller's fresh arrow does not re-render every memoized row.
   const onJumpRef = useRef(onJump)
   onJumpRef.current = onJump
@@ -335,7 +354,6 @@ export function SessionTranscript({
 
   return (
     <ThreadCardCache runId={runId}>
-      {ownCapture && onQuote ? <SelectionToolbar capture={ownCapture} onQuote={onQuote} onDismiss={() => window.getSelection()?.removeAllRanges()} /> : null}
       {mode === 'panel' ? (
         <div
           data-slot="transcript-viewport"
@@ -356,6 +374,9 @@ export function SessionTranscript({
       ) : (
         transcript
       )}
+      {ownCapture && onQuote ? (
+        <SelectionToolbar capture={ownCapture} onQuote={onQuote} onDismiss={dismissQuote} placement={coarse ? 'below' : 'above'} />
+      ) : null}
     </ThreadCardCache>
   )
 }

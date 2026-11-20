@@ -1,7 +1,9 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { QuoteSelectionChip } from './quote-selection-chip'
 import { SelectionToolbar, useMessageSelection } from './selection-toolbar'
+import { useCoarsePointer } from './touch'
 import { captureFromSelection, type QuoteCapture } from './types'
 
 function select(node: Node, start = 0, end = node.textContent?.length ?? 0) {
@@ -20,8 +22,19 @@ async function selectionChanged() {
   })
 }
 
+/** `(pointer: coarse)` answers `coarse`; jsdom has no matchMedia of its own. */
+function pointer(coarse: boolean) {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: coarse && query === '(pointer: coarse)',
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+}
+
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   window.getSelection()?.removeAllRanges()
 })
 
@@ -54,21 +67,46 @@ describe('captureFromSelection', () => {
     window.getSelection()!.addRange(range)
     expect(captureFromSelection(window.getSelection()!)).toBeNull()
   })
+
+  it('offers nothing for a selection spanning two message bodies', () => {
+    render(
+      <>
+        <div data-quote-body data-quote-role="assistant" data-quote-ref="1"><p data-testid="one">First message.</p></div>
+        <div data-quote-body data-quote-role="user" data-quote-ref="2"><p data-testid="two">Second message.</p></div>
+      </>,
+    )
+    const range = document.createRange()
+    range.setStart(screen.getByTestId('one').firstChild!, 6)
+    range.setEnd(screen.getByTestId('two').firstChild!, 6)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    expect(captureFromSelection(window.getSelection()!)).toBeNull()
+  })
 })
 
-function Host({ onQuote }: { onQuote: (capture: QuoteCapture) => void }) {
+describe('useCoarsePointer', () => {
+  it('is false without matchMedia (jsdom, SSR) and follows (pointer: coarse) when present', () => {
+    expect(renderHook(() => useCoarsePointer()).result.current).toBe(false)
+    pointer(true)
+    expect(renderHook(() => useCoarsePointer()).result.current).toBe(true)
+  })
+})
+
+function Host({ onQuote, chip = false }: { onQuote: (capture: QuoteCapture) => void; chip?: boolean }) {
   const capture = useMessageSelection()
   return (
     <>
       <div data-quote-body data-quote-role="user" data-quote-ref="2"><p data-testid="text">Quote me please.</p></div>
       <button type="button">Elsewhere</button>
       {capture ? <SelectionToolbar capture={capture} onQuote={onQuote} /> : null}
+      {capture && chip ? <QuoteSelectionChip capture={capture} onQuote={onQuote} /> : null}
     </>
   )
 }
 
 describe('useMessageSelection + SelectionToolbar', () => {
-  it('keeps the capture when a tap on the toolbar collapses the selection first', async () => {
+  it('keeps the capture on touch when a tap on the toolbar collapses the selection first', async () => {
+    pointer(true)
     const onQuote = vi.fn()
     render(<Host onQuote={onQuote} />)
     select(screen.getByTestId('text').firstChild!, 0, 8)
@@ -98,5 +136,47 @@ describe('useMessageSelection + SelectionToolbar', () => {
     await screen.findByRole('toolbar')
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('toolbar')).toBeNull()
+  })
+
+  it('drops the capture when the keyboard collapses the selection on a non-touch device', async () => {
+    pointer(false)
+    render(<Host onQuote={vi.fn()} />)
+    select(screen.getByTestId('text').firstChild!, 0, 8)
+    await selectionChanged()
+    await screen.findByRole('toolbar')
+
+    // Shift+arrow back to nothing: no pointerdown anywhere.
+    window.getSelection()!.collapseToEnd()
+    await selectionChanged()
+    expect(screen.queryByRole('toolbar')).toBeNull()
+  })
+
+  it('quotes with Alt+Q, announced on the button', async () => {
+    const onQuote = vi.fn()
+    render(<Host onQuote={onQuote} />)
+    select(screen.getByTestId('text').firstChild!, 6, 8)
+    await selectionChanged()
+    const quote = await screen.findByRole('button', { name: /Quote/ })
+    expect(quote.getAttribute('aria-keyshortcuts')).toBe('Alt+Q')
+
+    fireEvent.keyDown(window, { key: 'œ', code: 'KeyQ', altKey: true })
+    expect(onQuote).toHaveBeenCalledWith(expect.objectContaining({ excerpt: 'me' }))
+    expect(screen.queryByRole('toolbar')).toBeNull()
+  })
+
+  it('quotes from the touch chip after the tap collapsed the selection', async () => {
+    pointer(true)
+    const onQuote = vi.fn()
+    render(<Host onQuote={onQuote} chip />)
+    select(screen.getByTestId('text').firstChild!, 0, 5)
+    await selectionChanged()
+    const chip = await screen.findByRole('button', { name: 'Quote selection' })
+    expect(chip.getAttribute('data-slot')).toBe('quote-selection-chip')
+
+    fireEvent.pointerDown(chip)
+    window.getSelection()!.removeAllRanges()
+    await selectionChanged()
+    fireEvent.click(screen.getByRole('button', { name: 'Quote selection' }))
+    expect(onQuote).toHaveBeenCalledWith(expect.objectContaining({ excerpt: 'Quote' }))
   })
 })

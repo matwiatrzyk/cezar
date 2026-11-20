@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react'
 
-import { MESSAGE_QUOTES_SURFACE, normalizeMessageQuotes, type MessageQuote } from '@/lib/message-quotes'
+import { toast } from '@/components/ui/toaster'
+import { capQuoteExcerpt, MESSAGE_QUOTES_SURFACE, normalizeMessageQuotes, QUOTES_MAX, type MessageQuote } from '@/lib/message-quotes'
 
 import { useDraftList } from './diff-comments'
 
@@ -8,7 +9,7 @@ import { useDraftList } from './diff-comments'
 export interface MessageQuotes {
   ready: boolean
   quotes: readonly MessageQuote[]
-  /** `false` when the quote could not be kept (draft cap). */
+  /** `false` when the quote could not be kept (QUOTES_MAX, draft cap). A duplicate is a no-op. */
   add: (capture: Omit<MessageQuote, 'id' | 'body'>) => boolean
   update: (quote: MessageQuote) => boolean
   remove: (id: string) => void
@@ -44,7 +45,17 @@ export function useMessageQuotes(runId: string): MessageQuotes {
   const list = useDraftList(runId, MESSAGE_QUOTES_SURFACE, parseStoredQuotes, 'Too many quotes to keep as a draft — send the ones you have first.')
   const { current, write, remove, submit, items, ready } = list
   const add = useCallback(
-    (capture: Omit<MessageQuote, 'id' | 'body'>) => write(normalizeMessageQuotes([...current(), { ...capture, id: newId(), body: '' }])),
+    (capture: Omit<MessageQuote, 'id' | 'body'>) => {
+      const items = current()
+      const excerpt = capQuoteExcerpt(capture.excerpt)
+      // Same key as normalizeMessageQuotes' dedupe.
+      if (items.some((q) => q.role === capture.role && q.ref === capture.ref && capQuoteExcerpt(q.excerpt) === excerpt)) return true
+      if (items.length >= QUOTES_MAX) {
+        toast(`Up to ${QUOTES_MAX} quotes per message — send these first.`)
+        return false
+      }
+      return write(normalizeMessageQuotes([...items, { ...capture, id: newId(), body: '' }]))
+    },
     [current, write],
   )
   const update = useCallback(

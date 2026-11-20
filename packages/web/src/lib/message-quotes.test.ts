@@ -4,8 +4,10 @@ import {
   capQuoteExcerpt,
   messageWithQuotesAndReview,
   formatMessageQuotes,
+  parseMessageWithQuotesAndReview,
   parseQuotesMessage,
   QUOTE_MAX,
+  QUOTES_MAX,
   withMessageQuotes,
   withMessageQuotesAndReview,
   type MessageQuote,
@@ -54,19 +56,39 @@ describe('message quotes', () => {
     expect(parseQuotesMessage('just text')).toBeUndefined()
   })
 
-  it('caps and dedupes at the composition boundary', () => {
-    expect(capQuoteExcerpt('x'.repeat(10_000))).toHaveLength(QUOTE_MAX)
-    const duplicate = { ...prose, id: 'b' }
-    // The formatter is deliberately lossless for callers that already own a list; dedupe is a
-    // store concern, but the cap is always enforced in the core formatter.
-    expect(formatMessageQuotes(Array.from({ length: 20 }, (_, i) => ({ ...prose, id: String(i) })))).not.toContain('#413')
+  it('caps an excerpt, the quote count and drops duplicates at the composition boundary', () => {
+    const capped = capQuoteExcerpt('x'.repeat(10_000))
+    expect(capped).toHaveLength(QUOTE_MAX)
+    expect(capped.endsWith('…')).toBe(true)
+
+    // Twenty distinct sources: only the first QUOTES_MAX are written.
+    const many = Array.from({ length: 20 }, (_, i): MessageQuote => ({ ...prose, id: String(i), ref: 100 + i }))
+    const text = formatMessageQuotes(many)
+    expect(text.match(/^- From /gm)).toHaveLength(QUOTES_MAX)
+    expect(text).toContain(`#${100 + QUOTES_MAX - 1}:`)
+    expect(text).not.toContain(`#${100 + QUOTES_MAX}:`)
+
+    // The same source and excerpt under another id is written once; the first one's note wins.
+    const dup = formatMessageQuotes([prose, { ...prose, id: 'again', body: 'second note' }])
+    expect(dup.match(/^- From /gm)).toHaveLength(1)
+    expect(dup).not.toContain('second note')
     expect(withMessageQuotes('ask', [prose])).toMatch(/^ask\n\nQuoted from the conversation:/)
-    expect(duplicate.excerpt).toBe(prose.excerpt)
   })
 
-  it('composes quotes before diff comments and parses either tail', () => {
-    const combined = withMessageQuotesAndReview('please fix', [prose], [{ id: 'd', path: 'a.ts', side: 'new', line: 1, excerpt: 'x', body: 'do it' }])
+  it('composes quotes before diff comments and parses both back', () => {
+    const comment = { id: 'd', path: 'a.ts', side: 'new' as const, line: 1, excerpt: 'x', body: 'do it' }
+    const combined = withMessageQuotesAndReview('please fix', [prose], [comment])
     expect(combined.indexOf('Quoted from the conversation:')).toBeLessThan(combined.indexOf('Review comments on the diff:'))
+    const parsed = parseMessageWithQuotesAndReview(combined)
+    expect(parsed?.lead).toBe('please fix')
+    expect(parsed?.quotes).toEqual([{ ...prose, id: 'quote-1' }])
+    expect(parsed?.comments).toHaveLength(1)
+    expect(parsed?.comments[0]).toMatchObject({ path: 'a.ts', line: 1, body: 'do it' })
+
+    // Either block alone parses too, and plain text is not a quoted message.
+    expect(parseMessageWithQuotesAndReview(withMessageQuotes('hi', [prose]))).toMatchObject({ lead: 'hi', comments: [] })
+    expect(parseMessageWithQuotesAndReview(withMessageQuotesAndReview('hi', [], [comment]))).toMatchObject({ lead: 'hi', quotes: [] })
+    expect(parseMessageWithQuotesAndReview('just text')).toBeUndefined()
   })
 
   it('refuses an over-long message naming both kinds attached', () => {

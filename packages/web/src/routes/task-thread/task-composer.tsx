@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils'
 import { useActiveProviderAvailability } from './active-provider'
 import { useDeliverPrompt } from './deliver-prompt'
 import { DiffCommentChips } from './diff-comment-chips'
-import { QuoteChips } from '@/components/quote-selection'
+import { QuoteChips, QuoteSelectionChip, type QuoteCapture } from '@/components/quote-selection'
 import { messageWithQuotesAndReview } from '@/lib/message-quotes'
 import {
   commentsRideWith,
@@ -41,6 +41,8 @@ export function TaskComposer({
   draft,
   diffComments,
   messageQuotes,
+  quoteSelection,
+  onQuoteSelection,
   continueAction,
   getMentionCandidates,
   onSendingChange,
@@ -50,6 +52,9 @@ export function TaskComposer({
   draft: Draft
   diffComments: DiffComments
   messageQuotes: MessageQuotes
+  /** Touch only: a live selection capture the "Quote selection" chip quotes (spec 2026-11-20, § 1). */
+  quoteSelection?: QuoteCapture | null
+  onQuoteSelection?: (capture: QuoteCapture) => void
   continueAction: ContinueAction
   getMentionCandidates?: () => string[]
   /** A send started (`true`) or settled (`false`) — for a host that shows the composer only
@@ -112,6 +117,7 @@ export function TaskComposer({
   // agent is waiting on the reader, so there the button stays a reply (Finish closes the session).
   const stopRun = useStopRun(run)
   const stoppable = run.status === 'running' || run.status === 'queued'
+  const quoteChip = quoteSelection && onQuoteSelection ? <QuoteSelectionChip capture={quoteSelection} onQuote={onQuoteSelection} /> : null
 
   return (
     <>
@@ -149,7 +155,8 @@ export function TaskComposer({
           }
         }}
         draftItems={
-          hasMessageQuotes || hasDiffComments ? <>
+          hasMessageQuotes || hasDiffComments || quoteChip ? <>
+            {quoteChip}
             {hasMessageQuotes ? <QuoteChips quotes={messageQuotes.quotes} onEdit={messageQuotes.update} onRemove={messageQuotes.remove} /> : null}
             {hasDiffComments ? <DiffCommentChips
               runId={run.id}

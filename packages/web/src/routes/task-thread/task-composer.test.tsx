@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
 import { Toaster, resetToasts } from '@/components/ui/toaster'
+import type { QuoteCapture } from '@/components/quote-selection'
 import type { MessageQuote } from '@/lib/message-quotes'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 
@@ -63,7 +64,7 @@ function fakeList<T>(items: T[]) {
   }
 }
 
-function setup({ quotes = [QUOTE], comments = [] as DiffComment[] } = {}) {
+function setup({ quotes = [QUOTE], comments = [] as DiffComment[], quoteSelection = null as QuoteCapture | null, onQuoteSelection = undefined as ((capture: QuoteCapture) => void) | undefined } = {}) {
   const q = fakeList(quotes)
   const c = fakeList(comments)
   const messageQuotes: MessageQuotes = { ready: true, quotes, add: () => true, update: () => true, remove: () => {}, submit: q.submit }
@@ -87,7 +88,7 @@ function setup({ quotes = [QUOTE], comments = [] as DiffComment[] } = {}) {
       setImages: () => {},
       submit: <R,>(send: () => Promise<R>) => send(),
     } as unknown as Draft
-    return <TaskComposer run={RUN} draft={draft} diffComments={diffComments} messageQuotes={messageQuotes} continueAction={CONTINUE} />
+    return <TaskComposer run={RUN} draft={draft} diffComments={diffComments} messageQuotes={messageQuotes} quoteSelection={quoteSelection} onQuoteSelection={onQuoteSelection} continueAction={CONTINUE} />
   }
   render(
     <QueryClientProvider client={createQueryClient()}>
@@ -145,5 +146,21 @@ describe('TaskComposer with quotes', () => {
     expect(await screen.findByText(/Too long with the quote and the diff comment attached/)).not.toBeNull()
     expect(deliver).not.toHaveBeenCalled()
     expect(quotesSent).toEqual([])
+  })
+
+  it('offers the touch "Quote selection" chip while a capture exists, even with no quotes yet', () => {
+    const capture: QuoteCapture = { source: document.createElement('div'), excerpt: 'picked words', code: false, role: 'assistant', ref: 3 }
+    const onQuoteSelection = vi.fn()
+    setup({ quotes: [], quoteSelection: capture, onQuoteSelection })
+    const chip = screen.getByRole('button', { name: 'Quote selection' })
+    expect(chip.getAttribute('data-slot')).toBe('quote-selection-chip')
+    expect(chip.hasAttribute('data-quote-action')).toBe(true)
+    fireEvent.click(chip)
+    expect(onQuoteSelection).toHaveBeenCalledWith(capture)
+  })
+
+  it('shows no chip without a capture', () => {
+    setup({ quotes: [], onQuoteSelection: vi.fn() })
+    expect(screen.queryByRole('button', { name: 'Quote selection' })).toBeNull()
   })
 })
