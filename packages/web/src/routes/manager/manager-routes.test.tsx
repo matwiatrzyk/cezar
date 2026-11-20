@@ -360,6 +360,67 @@ describe('/manager/:id', () => {
     expect(composer().getAttribute('placeholder')).toBe('Message Global Manager, or / for commands')
   })
 
+  /** Selects `text` inside the message body that renders it and presses the toolbar's Quote. */
+  async function quote(text: string) {
+    const node = [...document.querySelectorAll('[data-quote-body]')]
+      .flatMap((body) => { const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT); const out: Node[] = []; while (walker.nextNode()) out.push(walker.currentNode); return out })
+      .find((candidate) => candidate.textContent?.includes(text))!
+    const start = node.textContent!.indexOf(text)
+    const range = document.createRange()
+    range.setStart(node, start)
+    range.setEnd(node, start + text.length)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    await act(async () => {
+      document.dispatchEvent(new Event('selectionchange'))
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Quote' }))
+    window.getSelection()!.removeAllRanges()
+  }
+  const quoted = (excerpt: string) => withMessageQuotes('', [{ id: 'x', ref: 2, role: 'assistant', excerpt, code: false, body: '' }])
+
+  it('sends quotes alone, and a command goes without them and keeps them', async () => {
+    seedChat()
+    renderAt('/manager/global')
+    await screen.findByText('Reply body')
+    await quote('Reply')
+    expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('Reply')
+
+    send('/status')
+    await waitFor(() => expect(posted('/messages')).toHaveLength(1))
+    expect(posted('/messages')[0]!.body).toMatchObject({ text: 'Give me a short status of my connected projects.' })
+    expect(document.querySelector('[data-slot="quote-chips"]')).not.toBeNull()
+
+    fireEvent.keyDown(composer(), { key: 'Enter' })
+    await waitFor(() => expect(posted('/messages')).toHaveLength(2))
+    expect(posted('/messages')[1]!.body).toMatchObject({ text: quoted('Reply') })
+    await waitFor(() => expect(document.querySelector('[data-slot="quote-chips"]')).toBeNull())
+  })
+
+  it('keeps a quote added while the send was in flight', async () => {
+    seedChat()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const plain = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && input.endsWith('/messages')) await held
+      return plain(input, init)
+    }))
+    renderAt('/manager/global')
+    await screen.findByText('Reply body')
+    await quote('Reply')
+    send('see this')
+    await quote('body')
+    release()
+    await waitFor(() => expect(posted('/messages')).toHaveLength(1))
+    expect(posted('/messages')[0]!.body).toMatchObject({ text: withMessageQuotes('see this', [{ id: 'x', ref: 2, role: 'assistant', excerpt: 'Reply', code: false, body: '' }]) })
+    await waitFor(() => expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).not.toContain('Reply'))
+    expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('body')
+    // Quote drafts live for the session, like typed drafts: leave none for the next case.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove quote' }))
+  })
+
   it('jumps to a quoted message while paging older transcript pages', async () => {
     const quoted = withMessageQuotes('Please inspect this.', [{ id: 'q1', ref: 1, role: 'user', excerpt: 'Original source', code: false, body: '' }])
     server.messages = [userMessage(3, quoted), assistantMessage(4, { text: 'I will inspect it.' })]

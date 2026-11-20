@@ -1,4 +1,4 @@
-import { QuoteIcon, MessageCircleIcon, XIcon } from 'lucide-react'
+import { BotIcon, MessageCircleIcon, QuoteIcon, XIcon } from 'lucide-react'
 import { useState } from 'react'
 import type { MessageQuote } from './types'
 
@@ -10,6 +10,40 @@ export function QuoteChips({ quotes, onEdit, onRemove }: { quotes: readonly Mess
 function QuoteChip({ quote, onEdit, onRemove }: { quote: MessageQuote; onEdit: (quote: MessageQuote) => void; onRemove: (id: string) => void }) {
   const [editing, setEditing] = useState(false)
   const [body, setBody] = useState(quote.body)
-  if (editing) return <span data-slot="quote-chip-editor" className="flex items-center gap-1 rounded-md border border-border bg-muted/40 p-1"><input autoFocus value={body} onChange={(event) => setBody(event.target.value)} aria-label="Note on quote" className="h-7 min-w-32 bg-transparent px-1 text-xs outline-none" onKeyDown={(event) => { if (event.key === 'Enter') { onEdit({ ...quote, body }); setEditing(false) } }} /><button type="button" aria-label="Save quote note" onClick={() => { onEdit({ ...quote, body }); setEditing(false) }}>Save</button></span>
-  return <span data-slot="quote-chip" className="flex max-w-[300px] items-center rounded-md border border-border bg-muted/40 text-xs"><button type="button" onClick={() => setEditing(true)} className="flex min-w-0 items-center gap-1.5 truncate px-2 py-1.5 text-left hover:bg-muted"><QuoteIcon className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{quote.excerpt.slice(0, 60)}</span>{quote.body ? <MessageCircleIcon className="size-3 shrink-0" aria-label="Has note" /> : null}</button><button type="button" aria-label="Remove quote" onClick={() => onRemove(quote.id)} className="px-1.5 py-1.5 text-soft-foreground hover:text-foreground"><XIcon className="size-3.5" /></button></span>
+  const save = () => { onEdit({ ...quote, body }); setEditing(false) }
+  const cancel = () => { setBody(quote.body); setEditing(false) }
+  const RoleIcon = quote.role === 'assistant' ? BotIcon : QuoteIcon
+  if (editing) {
+    return (
+      <span data-slot="quote-chip-editor" className="flex max-w-full flex-col gap-1 rounded-md border border-border bg-muted/40 p-1.5 text-xs">
+        <span className="line-clamp-2 max-w-[300px] text-muted-foreground italic">{quote.excerpt}</span>
+        <span className="flex items-center gap-1">
+          <input
+            autoFocus
+            value={body}
+            onChange={(event) => setBody(event.target.value)}
+            aria-label="Note on quote"
+            placeholder="Add a note"
+            className="h-7 min-w-32 flex-1 bg-transparent px-1 outline-none"
+            onKeyDown={(event) => {
+              // The composer must not send on this Enter, nor close on this Escape.
+              if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); save() }
+              if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel() }
+            }}
+          />
+          <button type="button" aria-label="Save quote note" className="rounded px-1.5 py-1 font-medium hover:bg-muted" onClick={save}>Save</button>
+        </span>
+      </span>
+    )
+  }
+  return (
+    <span data-slot="quote-chip" className="flex max-w-[300px] items-center rounded-md border border-border bg-muted/40 text-xs">
+      <button type="button" title={quote.excerpt} aria-label={`Edit note on quote: ${quote.excerpt.slice(0, 60)}`} onClick={() => { setBody(quote.body); setEditing(true) }} className="flex min-w-0 items-center gap-1.5 truncate px-2 py-1.5 text-left hover:bg-muted">
+        <RoleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="truncate">{quote.excerpt.slice(0, 60)}</span>
+        {quote.body ? <MessageCircleIcon className="size-3 shrink-0" aria-label="Has note" /> : null}
+      </button>
+      <button type="button" aria-label="Remove quote" onClick={() => onRemove(quote.id)} className="px-1.5 py-1.5 text-soft-foreground hover:text-foreground"><XIcon className="size-3.5" /></button>
+    </span>
+  )
 }

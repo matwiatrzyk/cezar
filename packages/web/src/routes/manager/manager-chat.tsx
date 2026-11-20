@@ -49,7 +49,8 @@ import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered, useManagerChatOpened } from '@/lib/manager-telemetry'
 import { isNearBottom } from '@/routes/task-thread/thread-scroll'
-import { withMessageQuotes, type MessageQuote } from '@/lib/message-quotes'
+import { normalizeMessageQuotes, withMessageQuotes, type MessageQuote } from '@/lib/message-quotes'
+import { QuoteChips, SelectionToolbar, useMessageSelection, type QuoteCapture } from '@/components/quote-selection'
 import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useDismissStaleMerges, type DecideAction } from './manager-approval'
@@ -78,36 +79,8 @@ const drafts = new Map<string, string>()
 /** Quotes intentionally follow the manager's in-memory draft, not the server draft surfaces. */
 const quoteDrafts = new Map<string, MessageQuote[]>()
 
-type QuoteCapture = Omit<MessageQuote, 'id' | 'body'>
-
 function quoteId() {
   return typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : `quote-${Date.now()}-${Math.random().toString(36).slice(2)}`
-}
-
-function quoteBodyElement(node: Node | null): HTMLElement | null {
-  const element = node instanceof Element ? node : node?.parentElement
-  return element?.closest<HTMLElement>('[data-quote-body]') ?? null
-}
-
-function quoteMessageElement(node: Node | null): HTMLElement | null {
-  const element = node instanceof Element ? node : node?.parentElement
-  return element?.closest<HTMLElement>('[data-message-id]') ?? null
-}
-
-function QuoteDraftChips({ quotes, onRemove, onChange }: { quotes: readonly MessageQuote[]; onRemove: (id: string) => void; onChange: (quote: MessageQuote) => void }) {
-  return quotes.length ? <div data-slot="manager-quote-chips" className="flex gap-1.5 overflow-x-auto py-1">
-    {quotes.map((quote) => <div key={quote.id} className="flex shrink-0 items-center gap-1 rounded-full border border-border bg-card px-2 py-1 text-xs">
-      <button type="button" title={quote.excerpt} onClick={() => onChange({ ...quote, body: window.prompt('Note for this quote', quote.body) ?? quote.body })}>{quote.role === 'assistant' ? '🤖' : '💬'} {quote.excerpt.slice(0, 60)}{quote.excerpt.length > 60 ? '…' : ''}{quote.body ? ' ·' : ''}</button>
-      <button type="button" aria-label={`Remove quote ${quote.excerpt.slice(0, 30)}`} onClick={() => onRemove(quote.id)}>×</button>
-    </div>)}
-  </div> : null
-}
-
-function QuoteSelectionToolbar({ capture, onQuote, onClose }: { capture: QuoteCapture & { rect: DOMRect }; onQuote: () => void; onClose: () => void }) {
-  return <div data-slot="manager-quote-toolbar" style={{ position: 'fixed', left: Math.max(8, capture.rect.left), top: Math.max(8, capture.rect.top - 42), zIndex: 50 }} className="rounded-md border border-border bg-popover p-1 shadow-modal">
-    <button type="button" className="rounded px-2 py-1 text-xs font-medium hover:bg-muted" onPointerDown={(event) => event.preventDefault()} onClick={onQuote}>Quote{capture.excerpt.length >= 2000 ? ' (first 2000 characters)' : ''}</button>
-    <button type="button" aria-label="Close quote selection" className="px-1 text-xs text-muted-foreground" onClick={onClose}>×</button>
-  </div>
 }
 
 const PENDING_CARD = '[data-slot="manager-action"][data-status="pending"]'
@@ -546,47 +519,24 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const [focusComposer] = useState(() => shouldFocusComposer(location.state))
   const [draft, setDraft] = useState(() => drafts.get(id) ?? '')
   const [quotes, setQuotes] = useState<MessageQuote[]>(() => quoteDrafts.get(id) ?? [])
-  const [capture, setCapture] = useState<(QuoteCapture & { rect: DOMRect }) | null>(null)
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = chat
   const loadOlder = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage()
   }, [fetchNextPage, hasNextPage, isFetchingNextPage])
   const scroll = useChatScroll(id, chat.messages, loadOlder)
-  useEffect(() => {
-    const onSelection = () => {
-      const selection = window.getSelection()
-      if (!selection || selection.isCollapsed || !selection.toString().trim() || selection.rangeCount === 0) {
-        setCapture(null)
-        return
-      }
-      const range = selection.getRangeAt(0)
-      const start = quoteBodyElement(range.startContainer)
-      const end = quoteBodyElement(range.endContainer)
-      const message = quoteMessageElement(range.commonAncestorContainer)
-      if (!start || start !== end || !message) { setCapture(null); return }
-      const text = selection.toString().trim()
-      const source = chat.messages.find((item) => item.id === message.dataset.messageId)
-      if (!source || (source.kind !== 'assistant' && source.kind !== 'user')) { setCapture(null); return }
-      const rects = range.getClientRects()
-      const rect = rects[rects.length - 1] ?? range.getBoundingClientRect()
-      setCapture({ ref: source.seq, role: source.kind, ts: source.at, excerpt: text.slice(0, 2000), code: Boolean(range.commonAncestorContainer.parentElement?.closest('pre code')), rect })
-    }
-    document.addEventListener('selectionchange', onSelection)
-    return () => document.removeEventListener('selectionchange', onSelection)
-  }, [chat.messages])
-  const addQuote = useCallback(() => {
-    if (!capture) return
-    const next: MessageQuote = { id: quoteId(), ref: capture.ref, role: capture.role, ...(capture.ts ? { ts: capture.ts } : {}), excerpt: capture.excerpt, code: capture.code, body: '' }
-    setQuotes((current) => {
-      if (current.some((quote) => quote.ref === next.ref && quote.excerpt === next.excerpt) || current.length >= 12) return current
-      const result = [...current, next]
-      quoteDrafts.set(id, result)
-      return result
-    })
-    setCapture(null)
-  }, [capture, id])
-  const removeQuote = useCallback((quoteIdToRemove: string) => setQuotes((current) => { const result = current.filter((quote) => quote.id !== quoteIdToRemove); quoteDrafts.set(id, result); return result }), [id])
-  const changeQuote = useCallback((quote: MessageQuote) => setQuotes((current) => { const result = current.map((item) => item.id === quote.id ? quote : item); quoteDrafts.set(id, result); return result }), [id])
+  const capture = useMessageSelection()
+  const editQuotes = useCallback((change: (current: MessageQuote[]) => MessageQuote[]) => setQuotes((current) => {
+    const result = change(current)
+    quoteDrafts.set(id, result)
+    return result
+  }), [id])
+  const addQuote = useCallback((selected: QuoteCapture) => {
+    const { source: _source, ...rest } = selected
+    editQuotes((current) => normalizeMessageQuotes([...current, { ...rest, id: quoteId(), body: '' }]))
+    document.querySelector<HTMLTextAreaElement>('[data-route="manager-chat"] [data-slot="composer"] textarea')?.focus()
+  }, [editQuotes])
+  const removeQuote = useCallback((quoteIdToRemove: string) => editQuotes((current) => current.filter((quote) => quote.id !== quoteIdToRemove)), [editQuotes])
+  const changeQuote = useCallback((quote: MessageQuote) => editQuotes((current) => current.map((item) => item.id === quote.id ? quote : item)), [editQuotes])
   const returnedDecision = useRef('')
   useEffect(() => {
     if (!location.hash.startsWith('#decision-') || returnedDecision.current === location.key) return
@@ -655,21 +605,31 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   }, [update])
 
   const onDecide = useCallback<DecideAction>((actionId, decision, opts) => decideManagerAction(id, actionId, decision, opts), [id])
-  const jumpToQuote = useCallback(async (quote: MessageQuote) => {
-    let messages = chat.messages
-    let hasNextPage = chat.hasNextPage
-    while (hasNextPage && !messages.some((message) => message.seq === quote.ref)) {
-      const result = await chat.fetchNextPage({ throwOnError: true })
-      messages = managerChat(result.data)
-      hasNextPage = result.hasNextPage
-    }
-    const target = messages.find((message) => message.seq === quote.ref)
-    if (!target) {
-      toast('That message is no longer in this transcript.', { tone: 'danger' })
-      return
-    }
-    if (!scroll.reveal((box) => [...box.querySelectorAll<HTMLElement>('[data-message-id]')].find((node) => node.dataset.messageId === target.id))) toast('That message is no longer in this transcript.', { tone: 'danger' })
-  }, [chat, scroll])
+  // Read through a ref: a fresh `chat` each render would re-render every memoized row.
+  const jumpSource = useRef({ chat, reveal: scroll.reveal })
+  jumpSource.current = { chat, reveal: scroll.reveal }
+  const jumpToQuote = useCallback((quote: MessageQuote) => {
+    const missing = () => toast('That message is no longer in this transcript.', { tone: 'danger' })
+    void (async () => {
+      const { chat: current } = jumpSource.current
+      let messages = current.messages
+      let more = current.hasNextPage
+      while (more && !messages.some((message) => message.seq === quote.ref)) {
+        const result = await current.fetchNextPage({ throwOnError: true })
+        messages = managerChat(result.data)
+        more = result.hasNextPage
+      }
+      const target = messages.find((message) => message.seq === quote.ref)
+      if (!target) return missing()
+      const find = (box: HTMLElement) => [...box.querySelectorAll<HTMLElement>('[data-message-id]')].find((node) => node.dataset.messageId === target.id)
+      // A page just fetched mounts on a later frame.
+      for (let frame = 0; frame < 10; frame++) {
+        if (jumpSource.current.reveal(find)) return
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+      }
+      missing()
+    })().catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }))
+  }, [])
   useDismissStaleMerges(chat.messages, onDecide)
   const needsYou = useNeedsYouJump(manager, chat, scroll)
   const floating = useFloatingOverlap()
@@ -716,11 +676,13 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
       toast('Check started')
       return undefined
     }
-    const carryingQuotes = command === null && quotes.length > 0
-    const sent = await sendManagerMessage(id, carryingQuotes ? withMessageQuotes(text, quotes) : command?.prompt ?? text, attachments)
-    if (carryingQuotes) {
-      setQuotes([])
-      quoteDrafts.set(id, [])
+    // A command goes without quotes, and they stay as chips (spec 2026-11-20, § 4).
+    const carried = command === null ? quotes : []
+    const sent = await sendManagerMessage(id, carried.length > 0 ? withMessageQuotes(text, carried) : command?.prompt ?? text, attachments)
+    if (carried.length > 0) {
+      // Only what was sent: a quote added while the send was in flight stays.
+      const sentIds = new Set(carried.map((quote) => quote.id))
+      editQuotes((current) => current.filter((quote) => !sentIds.has(quote.id)))
     }
     trackManagerMessageSent(via, attachments.length > 0)
     // The next message answers an open card, whatever it says (spec 2026-10-31-managers, Questions).
@@ -939,7 +901,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             ))}
           </div>
         ) : null}
-        {capture ? <QuoteSelectionToolbar capture={capture} onQuote={addQuote} onClose={() => setCapture(null)} /> : null}
+        {capture ? <SelectionToolbar capture={capture} onQuote={addQuote} showClose /> : null}
         <Composer
           key={id}
           dictation={false}
@@ -950,7 +912,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             drafts.set(id, text)
           }}
           onSubmit={submit}
-          draftItems={<QuoteDraftChips quotes={quotes} onRemove={removeQuote} onChange={changeQuote} />}
+          draftItems={quotes.length ? <QuoteChips quotes={quotes} onEdit={changeQuote} onRemove={removeQuote} /> : undefined}
+          allowEmptySubmit={quotes.length > 0}
           slashCommands={MANAGER_COMMANDS}
           placeholder={`Message ${manager.name}, or / for commands`}
           ariaLabel={`Message ${manager.name}`}

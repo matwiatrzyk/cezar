@@ -66,8 +66,22 @@ describe('ManagerMessageRow', () => {
   it('renders a quote without a source reference without throwing', () => {
     const text = withMessageQuotes('Can you check this?', [{ id: 'q1', role: 'assistant', excerpt: 'The migration is safe.', code: false, body: '' }])
     renderMessage(userMessage(3, text))
-    expect(screen.getByText(/—/)).toBeTruthy()
+    expect(screen.getByText('From assistant message')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Jump to message' })).toBeNull()
+  })
+
+  it('draws no empty bubble for a message that is only quotes', () => {
+    const text = withMessageQuotes('', [{ id: 'q1', ref: 1, role: 'assistant', excerpt: 'The migration is safe.', code: false, body: '' }])
+    renderMessage(userMessage(3, text))
+    expect(screen.getByRole('region', { name: 'Quoted messages' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="manager-user-bubble"]')).toBeNull()
+  })
+
+  it('tags quotable bodies with their seq and keeps session cards out of the quote', () => {
+    renderMessage(assistantMessage(4, { text: 'Started it.\n\n[[task:alpha/run-1]]' }))
+    const body = document.querySelector<HTMLElement>('[data-slot="manager-assistant"] [data-quote-body]')!
+    expect(body.dataset).toMatchObject({ quoteRole: 'assistant', quoteRef: '4' })
+    expect(body.querySelector('[data-quote-excluded]')?.textContent).toContain('Session 123123')
   })
 
   it('marks only assistant prose as selectable quote body', () => {

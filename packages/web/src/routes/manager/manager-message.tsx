@@ -30,6 +30,7 @@ import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { Markdown, TranscriptLink } from '@/routes/task-thread/markdown'
 import { parseQuotesMessage, type MessageQuote } from '@/lib/message-quotes'
+import { QuoteCards } from '@/components/quote-selection'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
@@ -315,7 +316,6 @@ function AssistantMessage({
   superseded = false,
   authLive = true,
   onRetry,
-  onQuoteJump,
 }: {
   message: Extract<ManagerMessage, { kind: 'assistant' }>
   origin: ManagerOrigin
@@ -325,10 +325,11 @@ function AssistantMessage({
   /** The newest failure on its account: the live card. Older ones collapse to a quiet line. */
   authLive?: boolean
   onRetry?: (() => void) | undefined
-  onQuoteJump?: ((quote: MessageQuote) => void) | undefined
 }) {
-  const lead = message.text
-  const segments = useMemo(() => parseManagerText(lead, message.commands, projects), [lead, message.commands, projects])
+  const segments = useMemo(
+    () => parseManagerText(message.text, message.commands, projects),
+    [message.text, message.commands, projects],
+  )
   const references = useMemo(() => managerReferences(segments), [segments])
   return (
     <article data-slot="manager-assistant" data-message-id={message.id} className="min-w-0">
@@ -347,8 +348,8 @@ function AssistantMessage({
       {message.streaming && message.text.trim() === '' ? <Thinking /> : null}
       <OriginContext.Provider value={origin}>
         <ReferenceStatusProvider requests={references}>
-          <ClampedBody clamp={message.taskReport !== undefined && isLong(lead)}>
-            <div data-quote-body>
+          <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
+            <div data-quote-body data-quote-role="assistant" data-quote-ref={message.seq} data-quote-ts={message.at}>
             {segments.map((segment, index) =>
               segment.kind === 'markdown' ? (
                 <Markdown key={index} components={MARKDOWN_COMPONENTS}>{segment.text}</Markdown>
@@ -403,7 +404,6 @@ function AssistantMessage({
  *  bare render, where the button that needs it stays away. */
 export interface ManagerChatActions {
   switchAccount?: () => void
-  jumpToQuote?: (quote: MessageQuote) => void
 }
 
 export const ManagerChatActionsContext = createContext<ManagerChatActions>({})
@@ -510,34 +510,18 @@ function ResumeHint({ managerId, at }: { managerId: string; at: string }) {
   )
 }
 
-/** Sent manager quotes are cards rather than Markdown, so a long quoted message remains scannable. */
-function QuoteCardsBlock({ quotes, onJump }: { quotes: readonly MessageQuote[]; onJump?: (quote: MessageQuote) => void }) {
-  return (
-    <section data-slot="quote-cards" aria-label="Quoted messages" className="mt-3 max-w-[80%] space-y-2">
-      {quotes.map((quote) => (
-        <article key={quote.id} data-slot="quote-card" className="rounded-lg border border-border bg-card px-3 py-2 text-sm">
-          <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
-            {quote.ref !== undefined && quote.ref > 0 && onJump ? (
-              <button type="button" className="font-medium text-foreground underline underline-offset-2" onClick={() => onJump(quote)}>
-                Jump to message
-              </button>
-            ) : <span>Quoted message</span>}
-            <span>#{quote.ref !== undefined && quote.ref > 0 ? quote.ref : '—'}</span>
-          </div>
-          {quote.code ? <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{quote.excerpt}</pre> : <blockquote className="border-l-2 border-border pl-2 whitespace-pre-wrap">{quote.excerpt}</blockquote>}
-          {quote.body ? <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{quote.body}</p> : null}
-        </article>
-      ))}
-    </section>
-  )
-}
+const canJumpToManagerMessage = (quote: MessageQuote) => quote.ref !== undefined && quote.ref > 0
 
-function UserMessageText({ text, onJump }: { text: string; onJump?: (quote: MessageQuote) => void }) {
-  const quoted = useMemo(() => parseQuotesMessage(text), [text])
+/** A sent message's quotes render as cards after its plain-text lead (spec 2026-11-20, § 5). */
+function UserMessageText({ message, onJump }: { message: Extract<ManagerMessage, { kind: 'user' }>; onJump?: ((quote: MessageQuote) => void) | undefined }) {
+  const quoted = useMemo(() => parseQuotesMessage(message.text), [message.text])
+  const lead = quoted?.lead ?? message.text
   return (
     <>
-      <p data-slot="manager-user-bubble" data-quote-body className="max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words whitespace-pre-wrap">{quoted?.lead ?? text}</p>
-      {quoted?.items.length ? <QuoteCardsBlock quotes={quoted.items} onJump={onJump} /> : null}
+      {lead ? (
+        <p data-slot="manager-user-bubble" data-quote-body data-quote-role="user" data-quote-ref={message.seq} data-quote-ts={message.at} className="max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words whitespace-pre-wrap">{lead}</p>
+      ) : null}
+      {quoted?.items.length ? <QuoteCards quotes={quoted.items} onJump={onJump} canJump={canJumpToManagerMessage} className="my-0 w-full max-w-[80%]" /> : null}
     </>
   )
 }
@@ -602,13 +586,13 @@ function MessageBody({
       return (
         <div data-slot="manager-user" data-message-id={message.id} className="flex flex-col items-end gap-2">
           {message.text ? (
-            <UserMessageText text={message.text} onJump={onQuoteJump} />
+            <UserMessageText message={message} onJump={onQuoteJump} />
           ) : null}
           {message.attachments ? <UserAttachments managerId={origin.id} attachments={message.attachments} /> : null}
         </div>
       )
     case 'assistant':
-      return <AssistantMessage message={message} origin={origin} projects={projects} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} onQuoteJump={onQuoteJump} />
+      return <AssistantMessage message={message} origin={origin} projects={projects} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} />
     case 'action':
       return <ActionCard origin={origin} message={message} onDecide={onDecide} />
     case 'notice':
