@@ -19,6 +19,7 @@ import {
   UserBubble,
 } from './thread-items'
 import { ThreadCardCache } from './thread-open-cards'
+import { SelectionToolbar, useMessageSelection, type QuoteCapture } from '@/components/quote-selection'
 import { threadRenderMode } from './thread-scroll'
 import { DaySeparator, TurnTime, localDayKey } from './thread-time'
 import {
@@ -98,6 +99,7 @@ export interface SessionTranscriptProps {
   renderMode?: 'flat' | 'virtual'
   /** Reuse rows already derived by the main view; panel callers can omit this. */
   rowModels?: readonly TranscriptRowModel[]
+  onQuote?: (capture: QuoteCapture) => void
 }
 
 /** The main run record plus reduced turns, without rendering or backend inspection. */
@@ -281,6 +283,7 @@ export function SessionTranscript({
   scrollControls,
   renderMode,
   rowModels: providedRowModels,
+  onQuote,
 }: SessionTranscriptProps) {
   const rowModels = useMemo(
     () => providedRowModels ?? buildTranscriptRows(sections, runId),
@@ -288,6 +291,7 @@ export function SessionTranscript({
   )
   const internalScroll = useThreadScroll(`${runId}:${viewId}`, { surface: mode })
   const controls = scrollControls ?? internalScroll
+  const capture = useMessageSelection(onQuote ?? (() => {}))
   const rows = useMemo<ThreadRow[]>(
     () =>
       rowModels.map((row) => ({
@@ -314,6 +318,7 @@ export function SessionTranscript({
 
   return (
     <ThreadCardCache runId={runId}>
+      {capture && onQuote ? <SelectionToolbar capture={capture} onQuote={onQuote} onDismiss={() => window.getSelection()?.removeAllRanges()} /> : null}
       {mode === 'panel' ? (
         <div
           data-slot="transcript-viewport"
@@ -477,7 +482,7 @@ function ThreadEntryRenderer({
   switch (entry.kind) {
     case 'message':
       return entry.role === 'assistant' ? (
-        <AssistantMessage text={entry.text} />
+        <AssistantMessage text={entry.text} quoteRef={/^turn-seq-(\d+)/.exec(scope)?.[1] ? Number(/^turn-seq-(\d+)/.exec(scope)![1]) : undefined} />
       ) : (
         <UserBubble text={entry.text} />
       )

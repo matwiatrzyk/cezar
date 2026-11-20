@@ -69,7 +69,7 @@ export function formatMessageQuotes(quotes: readonly MessageQuote[]): string {
   return `${QUOTES_HEADING}\n\n${blocks.join('\n\n')}`
 }
 
-function headerLabel(text: string): { role: 'assistant' | 'user'; ref: number } | undefined {
+function headerLabel(text: string): { role: 'assistant' | 'user'; ref?: number } | undefined {
   if (text === 'the task description') return { role: 'assistant', ref: 0 }
   let match = /^your message(?: #(\d+))?$/.exec(text)
   if (match) return { role: 'assistant', ...(match[1] ? { ref: Number(match[1]) } : {}) }

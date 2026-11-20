@@ -34,6 +34,8 @@ import { Link } from '@/lib/project-router'
 import { isImageAttachmentName, type FileDiff, type ToolKind, type UiToolItem } from '@open-mercato/cezar-api-client'
 import { cn } from '@/lib/utils'
 
+import { parseMessageWithQuotesAndReview } from '@/lib/message-quotes'
+import { QuoteCards } from '@/components/quote-selection'
 import { parseReviewMessage } from './diff-comments'
 import { Markdown } from './markdown'
 import { ReviewCommentsBlock } from './review-comments-block'
@@ -339,24 +341,33 @@ export function UserBubble({
  * Markdown it always was.
  */
 function UserText({ text }: { text: string }) {
-  const review = useMemo(() => parseReviewMessage(text), [text])
-  if (!review) return <Markdown breaks>{text}</Markdown>
+  const parsed = useMemo(() => parseMessageWithQuotesAndReview(text), [text])
+  const review = parsed?.comments.length ? { lead: parsed.lead, items: parsed.comments } : parseReviewMessage(text)
+  if (!review && !parsed) return <div data-quote-body data-quote-role="user"><Markdown breaks>{text}</Markdown></div>
   return (
     <>
-      {review.lead !== '' ? <Markdown breaks>{review.lead}</Markdown> : null}
-      <ReviewCommentsBlock items={review.items} />
+      <div data-quote-body data-quote-role="user">
+        {review?.lead !== '' ? <Markdown breaks>{review?.lead ?? text}</Markdown> : null}
+      </div>
+      {review?.items.length ? <ReviewCommentsBlock items={review.items} /> : null}
+      {parsed?.quotes.length ? <QuoteCards quotes={parsed.quotes} onJump={(quote) => {
+        if (quote.ref === undefined) return
+        document.querySelector<HTMLElement>(`[data-quote-ref="${quote.ref}"]`)?.closest<HTMLElement>('[data-row-key]')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      }} /> : null}
     </>
   )
 }
 
 /** An assistant message item, as markdown. */
-export function AssistantMessage({ text }: { text: string }) {
+export function AssistantMessage({ text, quoteRef }: { text: string; quoteRef?: number }) {
   return (
     <div data-slot="assistant-message" className={cn('group min-w-0 leading-[1.65]', THREAD_PROSE_MEASURE)}>
       {text.trim() !== '' ? (
         <div className="mb-1 flex justify-end"><CopyMessageButton text={text} /></div>
       ) : null}
-      <Markdown>{text}</Markdown>
+      <div data-quote-body data-quote-role="assistant" {...(quoteRef === undefined ? {} : { 'data-quote-ref': String(quoteRef) })}>
+        <Markdown>{text}</Markdown>
+      </div>
     </div>
   )
 }

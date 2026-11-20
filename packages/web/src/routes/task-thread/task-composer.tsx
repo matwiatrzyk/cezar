@@ -11,10 +11,11 @@ import { cn } from '@/lib/utils'
 import { useActiveProviderAvailability } from './active-provider'
 import { useDeliverPrompt } from './deliver-prompt'
 import { DiffCommentChips } from './diff-comment-chips'
+import { QuoteChips } from '@/components/quote-selection'
+import { withMessageQuotesAndReview, type MessageQuote } from '@/lib/message-quotes'
 import {
   commentsRideWith,
   slashCommandOf,
-  messageWithReview,
   type DiffComment,
   type DiffComments,
 } from './diff-comments'
@@ -38,6 +39,7 @@ export function TaskComposer({
   run,
   draft,
   diffComments,
+  messageQuotes,
   continueAction,
   getMentionCandidates,
   onSendingChange,
@@ -46,6 +48,7 @@ export function TaskComposer({
   run: ApiRun
   draft: Draft
   diffComments: DiffComments
+  messageQuotes: { quotes: readonly MessageQuote[]; update: (quote: MessageQuote) => void; remove: (id: string) => void; submit: <T>(send: (quotes: readonly MessageQuote[]) => Promise<T>) => Promise<T> }
   continueAction: ContinueAction
   getMentionCandidates?: () => string[]
   /** A send started (`true`) or settled (`false`) — for a host that shows the composer only
@@ -67,6 +70,7 @@ export function TaskComposer({
   const deliverPrompt = useDeliverPrompt(run, continueAction.continueWith)
 
   const hasDiffComments = diffComments.comments.length > 0
+  const hasMessageQuotes = messageQuotes.quotes.length > 0
   // Only to tell a registry skill from a backend's own slash command (`commentsRideWith`) —
   // fetched only while there are comments to protect.
   const skillCatalog = useSkills(hasDiffComments)
@@ -129,24 +133,26 @@ export function TaskComposer({
           onSendingChange?.(true)
           try {
             return await draft.submit<unknown>(() => {
-              if (hasDiffComments && !commentsRideWith(text, skillNames)) {
+              if ((hasDiffComments || hasMessageQuotes) && !commentsRideWith(text, skillNames)) {
                 toast(`Diff comments kept — /${slashCommandOf(text)} is a command, so they go with your next message.`)
                 return deliverPrompt(text, images)
               }
-              return diffComments.submit(async (held) => deliverPrompt(messageWithReview(text, held), images))
+              return messageQuotes.submit(async (heldQuotes) => diffComments.submit(async (held) => deliverPrompt(withMessageQuotesAndReview(text, heldQuotes, held), images)))
             })
           } finally {
             onSendingChange?.(false)
           }
         }}
         draftItems={
-          hasDiffComments ?
-            <DiffCommentChips
+          hasMessageQuotes || hasDiffComments ? <>
+            {hasMessageQuotes ? <QuoteChips quotes={messageQuotes.quotes} onEdit={messageQuotes.update} onRemove={messageQuotes.remove} /> : null}
+            {hasDiffComments ? <DiffCommentChips
               runId={run.id}
               comments={diffComments.comments}
               onRemove={diffComments.remove}
               onOpen={onOpenComment}
-            />
+            /> : null}
+          </>
           : undefined
         }
         disabled={providerBlocked || (!sessionOpen && !queued && !continuable)}
@@ -162,7 +168,7 @@ export function TaskComposer({
         options={{ eyebrow: 'Options', rows: optionRows }}
         // Continuing with nothing typed is the legacy one-click Continue, and pending diff comments
         // are a message on their own.
-        allowEmptySubmit={continuable || hasDiffComments}
+        allowEmptySubmit={continuable || hasDiffComments || hasMessageQuotes}
         sendAriaLabel={continuable ? 'Continue' : 'Send'}
         sendShortcut="↵"
         stop={stoppable ? { label: 'Stop the run', onStop: stopRun.request, pending: stopRun.pending } : undefined}

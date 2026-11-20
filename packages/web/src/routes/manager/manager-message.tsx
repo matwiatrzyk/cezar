@@ -361,7 +361,7 @@ function AssistantMessage({
           </ClampedBody>
         </ReferenceStatusProvider>
       </OriginContext.Provider>
-      {quoted?.quotes.length ? <QuoteCardsBlock quotes={quoted.quotes} onJump={onQuoteJump} /> : null}
+      {quoted?.items.length ? <QuoteCardsBlock quotes={quoted.items} onJump={onQuoteJump} /> : null}
       {message.ask ? (
         <div className="mt-3 max-w-2xl">
           <ManagerQuestions source={<DecisionSources message={message} origin={origin} />} origin={origin} messageId={message.id} ask={message.ask} answer={message.askAnswer} answerOnCard={answerOnCard} closed={message.askClosed} stale={message.askStale} superseded={superseded} />
@@ -519,7 +519,7 @@ function QuoteCardsBlock({ quotes, onJump }: { quotes: readonly MessageQuote[]; 
       {quotes.map((quote) => (
         <article key={quote.id} data-slot="quote-card" className="rounded-lg border border-border bg-card px-3 py-2 text-sm">
           <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
-            {quote.ref > 0 && onJump ? (
+            {quote.ref !== undefined && quote.ref > 0 && onJump ? (
               <button type="button" className="font-medium text-foreground underline underline-offset-2" onClick={() => onJump(quote)}>
                 Jump to message
               </button>
@@ -539,7 +539,7 @@ function UserMessageText({ text, onJump }: { text: string; onJump?: (quote: Mess
   return (
     <>
       <p data-slot="manager-user-bubble" data-quote-body className="max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words whitespace-pre-wrap">{quoted?.lead ?? text}</p>
-      {quoted?.quotes.length ? <QuoteCardsBlock quotes={quoted.quotes} onJump={onJump} /> : null}
+      {quoted?.items.length ? <QuoteCardsBlock quotes={quoted.items} onJump={onJump} /> : null}
     </>
   )
 }

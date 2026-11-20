@@ -1,22 +1,12 @@
-export type QuoteRole = 'assistant' | 'user'
+export { QUOTE_MAX, QUOTES_MAX, type MessageQuote } from '@/lib/message-quotes'
+import { QUOTE_MAX } from '@/lib/message-quotes'
+import type { MessageQuote } from '@/lib/message-quotes'
 
-export interface MessageQuote {
-  id: string
-  ref?: number
-  rowKey?: string
-  role: QuoteRole
-  ts?: string
-  excerpt: string
-  code: boolean
-  body: string
-}
+export type QuoteRole = MessageQuote['role']
 
 export interface QuoteCapture extends Omit<MessageQuote, 'id' | 'body'> {
   source: HTMLElement
 }
-
-export const QUOTE_MAX = 2000
-export const QUOTES_MAX = 12
 
 export function trimBlankEdges(value: string): string {
   return value.replace(/^\s+|\s+$/g, '')
