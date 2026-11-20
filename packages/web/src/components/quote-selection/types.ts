@@ -1,5 +1,5 @@
 export { QUOTE_MAX, QUOTES_MAX, type MessageQuote } from '@/lib/message-quotes'
-import { QUOTE_MAX } from '@/lib/message-quotes'
+import { capQuoteExcerpt } from '@/lib/message-quotes'
 import type { MessageQuote } from '@/lib/message-quotes'
 
 export type QuoteRole = MessageQuote['role']
@@ -19,10 +19,6 @@ export function captureRange(capture: QuoteCapture): Range | undefined {
 /** Marks a host element (a toolbar, a composer chip) whose pointerdown must not drop the capture. */
 export const QUOTE_ACTION_ATTR = 'data-quote-action'
 
-export function trimBlankEdges(value: string): string {
-  return value.replace(/^\s+|\s+$/g, '')
-}
-
 export function captureFromSelection(selection: Selection, root: ParentNode = document): QuoteCapture | null {
   if (selection.isCollapsed || !selection.rangeCount) return null
   const range = selection.getRangeAt(0)
@@ -37,9 +33,9 @@ export function captureFromSelection(selection: Selection, root: ParentNode = do
   for (const excluded of body.querySelectorAll('[data-quote-excluded]')) {
     if (range.intersectsNode(excluded)) return null
   }
-  let excerpt = trimBlankEdges(selection.toString())
-  if (!excerpt) return null
-  if (excerpt.length > QUOTE_MAX) excerpt = `${excerpt.slice(0, QUOTE_MAX - 1)}…`
+  // One cap rule for capture and storage; it keeps a code selection's first-line indent.
+  const excerpt = capQuoteExcerpt(selection.toString())
+  if (excerpt.trim() === '') return null
   const row = body.closest<HTMLElement>('[data-row-key]')
   const refValue = body.dataset.quoteRef
   const ref = refValue === undefined || refValue === '' ? undefined : Number(refValue)
