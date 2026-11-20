@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { QuoteSelectionChip } from './quote-selection-chip'
 import { SelectionToolbar, useMessageSelection } from './selection-toolbar'
@@ -105,6 +105,37 @@ function Host({ onQuote, chip = false }: { onQuote: (capture: QuoteCapture) => v
 }
 
 describe('useMessageSelection + SelectionToolbar', () => {
+  it('re-places itself when content above the selection reflows (no scroll, no resize)', async () => {
+    const observers: Array<{ callback: () => void; targets: Element[] }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      targets: Element[] = []
+      constructor(public callback: () => void) { observers.push(this) }
+      observe(el: Element) { this.targets.push(el) }
+      disconnect() {}
+      unobserve() {}
+    })
+    render(<Host onQuote={vi.fn()} />)
+    const text = screen.getByTestId('text')
+    let top = 300
+    const rect = () => ({ top, bottom: top + 20, left: 100, right: 200, width: 100, height: 20, x: 100, y: top, toJSON() {} }) as DOMRect
+    // jsdom's Range has no layout at all.
+    const proto = Range.prototype as unknown as { getBoundingClientRect?: () => DOMRect }
+    const had = Object.prototype.hasOwnProperty.call(proto, 'getBoundingClientRect')
+    const original = proto.getBoundingClientRect
+    proto.getBoundingClientRect = rect
+    onTestFinished(() => { if (had) proto.getBoundingClientRect = original; else delete proto.getBoundingClientRect })
+    vi.spyOn(text.parentElement!, 'getBoundingClientRect').mockImplementation(rect)
+    select(text.firstChild!, 0, 8)
+    await selectionChanged()
+    const toolbar = await screen.findByRole('toolbar')
+    const before = toolbar.style.top
+    const observer = observers.find((o) => o.targets.includes(text.parentElement!))
+    expect(observer).toBeDefined()
+    top = 500
+    act(() => observer!.callback())
+    expect(toolbar.style.top).not.toBe(before)
+  })
+
   it('keeps the capture on touch when a tap on the toolbar collapses the selection first', async () => {
     pointer(true)
     const onQuote = vi.fn()

@@ -126,12 +126,17 @@ export function SelectionToolbar({ capture, onQuote, onDismiss, showClose = fals
     window.addEventListener('scroll', place, true)
     window.addEventListener('resize', place)
     window.addEventListener('keydown', onKey)
+    // Content reflowing above the selection (an image loading) moves it without a scroll or a
+    // resize event; an ancestor growing is what catches that.
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => place())
+    for (let el: Element | null = capture.source; el && el !== document.documentElement; el = el.parentElement) observer?.observe(el)
     return () => {
+      observer?.disconnect()
       window.removeEventListener('scroll', place, true)
       window.removeEventListener('resize', place)
       window.removeEventListener('keydown', onKey)
     }
-  }, [dismiss, hidden, place, quote])
+  }, [capture.source, dismiss, hidden, place, quote])
 
   if (hidden) return null
   const truncated = capture.excerpt.length === QUOTE_MAX && capture.excerpt.endsWith('…')

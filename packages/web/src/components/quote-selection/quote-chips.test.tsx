@@ -27,4 +27,11 @@ describe('QuoteChips', () => {
     expect(onEdit).not.toHaveBeenCalled()
     expect(screen.queryByRole('textbox')).toBeNull()
   })
+
+  it.each(['Enter', 'Escape'])('%s hands focus back to the chip, not to the page', (key) => {
+    render(<QuoteChips quotes={[quote]} onEdit={vi.fn()} onRemove={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /Edit note on quote/ }))
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Note on quote' }), { key })
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Edit note on quote/ }))
+  })
 })

@@ -451,6 +451,31 @@ describe('/manager/:id', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove quote' }))
   })
 
+  it('keeps a quote whose note was edited while the send was in flight', async () => {
+    seedChat()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const plain = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && input.endsWith('/messages')) await held
+      return plain(input, init)
+    }))
+    renderAt('/manager/global')
+    await screen.findByText('Reply body')
+    await quote('Reply')
+    send('see this')
+    fireEvent.click(await screen.findByRole('button', { name: /Edit note on quote/ }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Note on quote' }), { target: { value: 'added later' } })
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Note on quote' }), { key: 'Enter' })
+    release()
+    await waitFor(() => expect(posted('/messages')).toHaveLength(1))
+    expect(posted('/messages')[0]!.body).toMatchObject({ text: withMessageQuotes('see this', [{ id: 'x', ref: 2, role: 'assistant', excerpt: 'Reply', code: false, body: '' }]) })
+    // The send landed, but what it carried is not what the chip holds now: the edit survives.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.getByRole('button', { name: /Edit note on quote: Reply/ })).not.toBeNull()
+    clearQuotes()
+  })
+
   /** Toasts render outside renderAt's tree; the store is global. */
   function withToaster() {
     resetToasts()

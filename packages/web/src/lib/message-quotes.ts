@@ -51,8 +51,9 @@ function labelFor(quote: Pick<MessageQuote, 'role' | 'ref'>, taskDescription: bo
   return quote.role === 'assistant' ? `your message #${quote.ref}` : `my earlier message #${quote.ref}`
 }
 
-/** Applies the same bounds used by the draft surface: first occurrence wins. */
-export function normalizeMessageQuotes(quotes: readonly MessageQuote[]): MessageQuote[] {
+/** Caps each excerpt and drops duplicates (first wins). No count cap: a cross-window merge may
+ *  hold more than QUOTES_MAX, and a draft must keep what one send cannot carry. */
+export function dedupeMessageQuotes(quotes: readonly MessageQuote[]): MessageQuote[] {
   const seen = new Set<string>()
   const out: MessageQuote[] = []
   for (const quote of quotes) {
@@ -61,9 +62,13 @@ export function normalizeMessageQuotes(quotes: readonly MessageQuote[]): Message
     if (seen.has(key)) continue
     seen.add(key)
     out.push({ ...quote, excerpt })
-    if (out.length === QUOTES_MAX) break
   }
   return out
+}
+
+/** What one message carries: deduped, at most QUOTES_MAX. */
+export function normalizeMessageQuotes(quotes: readonly MessageQuote[]): MessageQuote[] {
+  return dedupeMessageQuotes(quotes).slice(0, QUOTES_MAX)
 }
 
 /** Formats the stable, plain-Markdown block attached to a sent message. */

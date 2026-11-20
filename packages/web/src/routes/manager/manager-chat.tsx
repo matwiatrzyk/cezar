@@ -706,9 +706,12 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     }
     const sent = await sendManagerMessage(id, body, attachments)
     if (carried.length > 0) {
-      // Only what was sent: a quote added while the send was in flight stays.
-      const sentIds = new Set(carried.map((quote) => quote.id))
-      editQuotes((current) => current.filter((quote) => !sentIds.has(quote.id)))
+      // Only what was sent, as it was sent: a quote added or a note edited in flight stays.
+      const delivered = new Map(carried.map((quote) => [quote.id, quote]))
+      editQuotes((current) => current.filter((quote) => {
+        const sentAs = delivered.get(quote.id)
+        return sentAs === undefined || sentAs.body !== quote.body || sentAs.excerpt !== quote.excerpt
+      }))
     }
     trackManagerMessageSent(via, attachments.length > 0)
     // The next message answers an open card, whatever it says (spec 2026-10-31-managers, Questions).

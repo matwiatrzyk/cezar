@@ -885,4 +885,36 @@ describe('useQuoteJump', () => {
     await waitFor(() => expect(quoteMocks.toast).toHaveBeenCalledWith('That message is no longer in this transcript.', { tone: 'danger' }))
     expect(revealRow).not.toHaveBeenCalled()
   })
+
+  it('does not take a mid-turn page (its user row as context) for the whole turn', async () => {
+    // The newest page starts inside turn 5: its user row rides along, its first reply does not.
+    const partial = buildTranscriptRows([turn(5, ['the later reply']), turn(9, ['latest'])], 'r1')
+    const all = buildTranscriptRows([turn(3, ['older']), turn(5, ['the quoted reply', 'the later reply']), turn(9, ['latest'])], 'r1')
+    const box = scroller(all.map((row) => row.key))
+    const revealRow = vi.fn(() => true)
+    let rows: TranscriptRowModel[] = partial
+    const history = { hasOlder: true, loadOlder: vi.fn(async () => { rows = all; history.hasOlder = false; view.rerender() }) }
+    const view = renderHook(() => useQuoteJump({ rows, history, scroll: { scrollElRef: { current: box }, revealRow } }))
+
+    view.result.current({ id: 'q', role: 'assistant', ref: 5, excerpt: 'the quoted reply', code: false, body: '' })
+
+    await waitFor(() => expect(revealRow).toHaveBeenCalledWith('turn-seq-5:m1', expect.any(Number)))
+    expect(history.loadOlder).toHaveBeenCalledTimes(1)
+    box.remove()
+  })
+
+  it('stops paging when a page adds nothing, and says the source is gone', async () => {
+    const rows = buildTranscriptRows([turn(9, ['latest'])], 'r1')
+    const revealRow = vi.fn(() => true)
+    // hasOlder stays true and the page never adds rows: the old loop spun here for ever.
+    const history = { hasOlder: true, loadOlder: vi.fn(async () => {}) }
+    const { result } = renderHook(() => useQuoteJump({ rows, history, scroll: { scrollElRef: { current: document.createElement('div') }, revealRow } }))
+
+    result.current({ id: 'q', role: 'assistant', ref: 5, excerpt: 'gone', code: false, body: '' })
+
+    await waitFor(() => expect(quoteMocks.toast).toHaveBeenCalledWith('That message is no longer in this transcript.', { tone: 'danger' }), { timeout: 3000 })
+    expect(history.loadOlder).toHaveBeenCalledTimes(1)
+    expect(revealRow).not.toHaveBeenCalled()
+  })
 })
+

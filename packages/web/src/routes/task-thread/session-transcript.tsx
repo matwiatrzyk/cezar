@@ -508,10 +508,12 @@ function assistantText(row: TranscriptRowModel): string | undefined {
   return entry.kind === 'message' && entry.role === 'assistant' ? entry.text : undefined
 }
 
-/** True once the turn's opening is loaded: its user row, or any older turn above it. */
-function turnStartLoaded(rows: readonly TranscriptRowModel[], ref: number): boolean {
+/** True once the turn is loaded as far as the quote needs. A page that starts mid-turn carries the
+ *  turn's user row as context, so only an older turn (or the task) proves its replies are all in. */
+function turnStartLoaded(rows: readonly TranscriptRowModel[], ref: number, role: MessageQuote['role']): boolean {
   if (ref === 0) return rows.some((row) => row.key === 'task')
-  return rows.some((row) => row.key === `turn-seq-${ref}:user` || (turnRef(row.scope) ?? Infinity) < ref)
+  return rows.some((row) =>
+    (role === 'user' && row.key === `turn-seq-${ref}:user`) || row.key === 'task' || (turnRef(row.scope) ?? Infinity) < ref)
 }
 
 /**
@@ -533,7 +535,10 @@ export function useQuoteJump({
   historyRef.current = history
   const scrollRef = useRef(scroll)
   scrollRef.current = scroll
+  // A newer click supersedes a jump still paging, so repeated clicks never stack loops.
+  const generation = useRef(0)
   return useCallback((quote: MessageQuote) => {
+    const mine = ++generation.current
     void (async () => {
       const ref = quote.ref
       const settled = () => {
@@ -541,7 +546,7 @@ export function useQuoteJump({
         if (quote.rowKey !== undefined && current.some((row) => row.key === quote.rowKey)) return true
         // The reply to the task is only identifiable with the oldest page loaded.
         if (ref === 0 && quote.role === 'assistant') return false
-        return ref !== undefined && turnStartLoaded(current, ref)
+        return ref !== undefined && turnStartLoaded(current, ref, quote.role)
       }
       while (!settled() && historyRef.current?.hasOlder) {
         const before = rowsRef.current
@@ -550,9 +555,12 @@ export function useQuoteJump({
         } catch {
           break
         }
-        // The page resolves before its rows render.
-        await untilFrame(() => rowsRef.current !== before)
+        // The page resolves before its rows render; a page that adds nothing ends the walk.
+        const grew = await untilFrame(() => rowsRef.current.length > before.length)
+        if (mine !== generation.current) return
+        if (!grew) break
       }
+      if (mine !== generation.current) return
       const key = quoteTargetRowKey(rowsRef.current, quote)
       if (key === undefined) {
         toast('That message is no longer in this transcript.', { tone: 'danger' })

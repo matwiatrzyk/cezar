@@ -1,5 +1,5 @@
 import { BotIcon, MessageCircleIcon, QuoteIcon, XIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { MessageQuote } from './types'
 
 export function QuoteChips({ quotes, onEdit, onRemove }: { quotes: readonly MessageQuote[]; onEdit: (quote: MessageQuote) => void; onRemove: (id: string) => void }) {
@@ -10,8 +10,17 @@ export function QuoteChips({ quotes, onEdit, onRemove }: { quotes: readonly Mess
 function QuoteChip({ quote, onEdit, onRemove }: { quote: MessageQuote; onEdit: (quote: MessageQuote) => void; onRemove: (id: string) => void }) {
   const [editing, setEditing] = useState(false)
   const [body, setBody] = useState(quote.body)
-  const save = () => { onEdit({ ...quote, body }); setEditing(false) }
-  const cancel = () => { setBody(quote.body); setEditing(false) }
+  // Closing the editor unmounts the focused input; hand focus back to the chip, not to BODY.
+  const chipButton = useRef<HTMLButtonElement>(null)
+  const refocus = useRef(false)
+  useEffect(() => {
+    if (editing || !refocus.current) return
+    refocus.current = false
+    chipButton.current?.focus()
+  }, [editing])
+  const close = () => { refocus.current = true; setEditing(false) }
+  const save = () => { onEdit({ ...quote, body }); close() }
+  const cancel = () => { setBody(quote.body); close() }
   const RoleIcon = quote.role === 'assistant' ? BotIcon : QuoteIcon
   if (editing) {
     return (
@@ -38,7 +47,7 @@ function QuoteChip({ quote, onEdit, onRemove }: { quote: MessageQuote; onEdit: (
   }
   return (
     <span data-slot="quote-chip" className="flex max-w-[300px] items-center rounded-md border border-border bg-muted/40 text-xs">
-      <button type="button" title={quote.excerpt} aria-label={`Edit note on quote: ${quote.excerpt.slice(0, 60)}`} onClick={() => { setBody(quote.body); setEditing(true) }} className="flex min-w-0 items-center gap-1.5 truncate px-2 py-1.5 text-left hover:bg-muted">
+      <button ref={chipButton} type="button" title={quote.excerpt} aria-label={`Edit note on quote: ${quote.excerpt.slice(0, 60)}`} onClick={() => { setBody(quote.body); setEditing(true) }} className="flex min-w-0 items-center gap-1.5 truncate px-2 py-1.5 text-left hover:bg-muted">
         <RoleIcon className="size-3.5 shrink-0" aria-hidden="true" />
         <span className="truncate">{quote.excerpt.slice(0, 60)}</span>
         {quote.body ? <MessageCircleIcon className="size-3 shrink-0" aria-label="Has note" /> : null}

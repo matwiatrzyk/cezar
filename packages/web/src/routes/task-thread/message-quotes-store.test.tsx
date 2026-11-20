@@ -134,4 +134,22 @@ describe('message quote drafts', () => {
     expect(view.result.current.quotes).toHaveLength(12)
     expect(server.stored()).toHaveLength(12)
   })
+
+  it('keeps every quote of a cross-window merge past 12: reading and editing never trim, the send does', async () => {
+    const thirteen = Array.from({ length: 13 }, (_, i): MessageQuote => ({ id: `q${i}`, ref: i, role: 'assistant', excerpt: `quote ${i}`, code: false, body: '' }))
+    expect(parseStoredQuotes(JSON.stringify(thirteen))).toHaveLength(13)
+    const server = statefulServer(thirteen)
+    const view = openWindow()
+    await waitFor(() => expect(view.result.current.quotes).toHaveLength(13))
+
+    act(() => { view.result.current.update({ ...thirteen[0]!, body: 'a note' }) })
+    expect(view.result.current.quotes).toHaveLength(13)
+    await waitFor(() => expect(server.stored()).toHaveLength(13))
+
+    let carried: readonly MessageQuote[] = []
+    await act(async () => { await view.result.current.submit(async (quotes) => { carried = quotes }) })
+    expect(carried).toHaveLength(12)
+    expect(view.result.current.quotes.map((q) => q.id)).toEqual(['q12'])
+  })
 })
+

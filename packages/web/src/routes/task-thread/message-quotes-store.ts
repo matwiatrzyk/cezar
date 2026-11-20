@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from 'react'
 
 import { toast } from '@/components/ui/toaster'
-import { capQuoteExcerpt, MESSAGE_QUOTES_SURFACE, normalizeMessageQuotes, QUOTES_MAX, type MessageQuote } from '@/lib/message-quotes'
+import { capQuoteExcerpt, dedupeMessageQuotes, MESSAGE_QUOTES_SURFACE, normalizeMessageQuotes, QUOTES_MAX, type MessageQuote } from '@/lib/message-quotes'
 
 import { useDraftList } from './diff-comments'
 
@@ -32,7 +32,7 @@ export function parseStoredQuotes(text: string): MessageQuote[] {
     const q = x as Record<string, unknown>
     return typeof q.id === 'string' && typeof q.excerpt === 'string' && (q.role === 'assistant' || q.role === 'user')
   })
-  return normalizeMessageQuotes(valid.map((q) => ({ ...q, body: typeof q.body === 'string' ? q.body : '', code: q.code === true })))
+  return dedupeMessageQuotes(valid.map((q) => ({ ...q, body: typeof q.body === 'string' ? q.body : '', code: q.code === true })))
 }
 
 function newId(): string {
@@ -48,18 +48,18 @@ export function useMessageQuotes(runId: string): MessageQuotes {
     (capture: Omit<MessageQuote, 'id' | 'body'>) => {
       const items = current()
       const excerpt = capQuoteExcerpt(capture.excerpt)
-      // Same key as normalizeMessageQuotes' dedupe.
+      // Same key as dedupeMessageQuotes' dedupe.
       if (items.some((q) => q.role === capture.role && q.ref === capture.ref && capQuoteExcerpt(q.excerpt) === excerpt)) return true
       if (items.length >= QUOTES_MAX) {
         toast(`Up to ${QUOTES_MAX} quotes per message — send these first.`, { tone: 'danger' })
         return false
       }
-      return write(normalizeMessageQuotes([...items, { ...capture, id: newId(), body: '' }]))
+      return write(dedupeMessageQuotes([...items, { ...capture, id: newId(), body: '' }]))
     },
     [current, write],
   )
   const update = useCallback(
-    (quote: MessageQuote) => write(normalizeMessageQuotes(current().map((item) => (item.id === quote.id ? quote : item)))),
+    (quote: MessageQuote) => write(dedupeMessageQuotes(current().map((item) => (item.id === quote.id ? quote : item)))),
     [current, write],
   )
   return useMemo(() => ({ ready, quotes: items, add, update, remove, submit }), [ready, items, add, update, remove, submit])
