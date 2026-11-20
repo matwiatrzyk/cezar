@@ -656,11 +656,14 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
 
   const onDecide = useCallback<DecideAction>((actionId, decision, opts) => decideManagerAction(id, actionId, decision, opts), [id])
   const jumpToQuote = useCallback(async (quote: MessageQuote) => {
-    let loaded = chat
-    while (loaded.hasNextPage && !loaded.messages.some((message) => message.seq === quote.ref)) {
-      loaded = await loaded.fetchNextPage({ throwOnError: true }) as typeof chat
+    let messages = chat.messages
+    let hasNextPage = chat.hasNextPage
+    while (hasNextPage && !messages.some((message) => message.seq === quote.ref)) {
+      const result = await chat.fetchNextPage({ throwOnError: true })
+      messages = managerChat(result.data)
+      hasNextPage = result.hasNextPage
     }
-    const target = loaded.messages.find((message) => message.seq === quote.ref)
+    const target = messages.find((message) => message.seq === quote.ref)
     if (!target) {
       toast('That message is no longer in this transcript.', { tone: 'danger' })
       return

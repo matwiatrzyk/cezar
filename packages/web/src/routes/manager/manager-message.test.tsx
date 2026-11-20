@@ -56,6 +56,20 @@ describe('ManagerMessageRow', () => {
     expect(screen.getByText('Why?')).toBeTruthy()
   })
 
+  it('keeps quote blocks in user messages instead of treating assistant prose as sent quotes', () => {
+    const text = withMessageQuotes('Assistant text that happens to mention quotes.', [{ id: 'q1', ref: 1, role: 'user', excerpt: 'Earlier message.', code: false, body: '' }])
+    renderMessage(assistantMessage(4, { text }))
+    expect(screen.getByText('Assistant text that happens to mention quotes.')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Quoted messages' })).toBeNull()
+  })
+
+  it('renders a quote without a source reference without throwing', () => {
+    const text = withMessageQuotes('Can you check this?', [{ id: 'q1', role: 'assistant', excerpt: 'The migration is safe.', code: false, body: '' }])
+    renderMessage(userMessage(3, text))
+    expect(screen.getByText('—')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Jump to message' })).toBeNull()
+  })
+
   it('marks only assistant prose as selectable quote body', () => {
     renderMessage(assistantMessage(4, { text: 'Select this sentence.' }))
     expect(document.querySelector('[data-slot="manager-assistant"] [data-quote-body]')).not.toBeNull()

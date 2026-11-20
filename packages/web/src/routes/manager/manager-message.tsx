@@ -327,8 +327,7 @@ function AssistantMessage({
   onRetry?: (() => void) | undefined
   onQuoteJump?: ((quote: MessageQuote) => void) | undefined
 }) {
-  const quoted = useMemo(() => parseQuotesMessage(message.text), [message.text])
-  const lead = quoted?.lead ?? message.text
+  const lead = message.text
   const segments = useMemo(() => parseManagerText(lead, message.commands, projects), [lead, message.commands, projects])
   const references = useMemo(() => managerReferences(segments), [segments])
   return (
@@ -361,7 +360,6 @@ function AssistantMessage({
           </ClampedBody>
         </ReferenceStatusProvider>
       </OriginContext.Provider>
-      {quoted?.items.length ? <QuoteCardsBlock quotes={quoted.items} onJump={onQuoteJump} /> : null}
       {message.ask ? (
         <div className="mt-3 max-w-2xl">
           <ManagerQuestions source={<DecisionSources message={message} origin={origin} />} origin={origin} messageId={message.id} ask={message.ask} answer={message.askAnswer} answerOnCard={answerOnCard} closed={message.askClosed} stale={message.askStale} superseded={superseded} />
@@ -524,7 +522,7 @@ function QuoteCardsBlock({ quotes, onJump }: { quotes: readonly MessageQuote[]; 
                 Jump to message
               </button>
             ) : <span>Quoted message</span>}
-            <span>#{quote.ref > 0 ? quote.ref : '—'}</span>
+            <span>#{quote.ref !== undefined && quote.ref > 0 ? quote.ref : '—'}</span>
           </div>
           {quote.code ? <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{quote.excerpt}</pre> : <blockquote className="border-l-2 border-border pl-2 whitespace-pre-wrap">{quote.excerpt}</blockquote>}
           {quote.body ? <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{quote.body}</p> : null}
