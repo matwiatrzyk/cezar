@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { captureFromSelection, type QuoteCapture } from './types'
 
-export function useMessageSelection(onCapture: (capture: QuoteCapture) => void): QuoteCapture | null {
+export function useMessageSelection(): QuoteCapture | null {
   const [capture, setCapture] = useState<QuoteCapture | null>(null)
   const pending = useRef<number | null>(null)
   useEffect(() => {
@@ -13,7 +13,6 @@ export function useMessageSelection(onCapture: (capture: QuoteCapture) => void):
         pending.current = null
         const next = typeof window.getSelection === 'function' ? captureFromSelection(window.getSelection()!) : null
         setCapture(next)
-        if (next) onCapture(next)
       })
     }
     document.addEventListener('selectionchange', update)
@@ -21,7 +20,7 @@ export function useMessageSelection(onCapture: (capture: QuoteCapture) => void):
       document.removeEventListener('selectionchange', update)
       if (pending.current !== null) cancelAnimationFrame(pending.current)
     }
-  }, [onCapture])
+  }, [])
   return capture
 }
 

@@ -34,6 +34,8 @@ import { MESSAGE_TEXT_MAX, messageWithReview, type DiffComments } from './diff-c
 import { useDraft } from './thread-draft'
 import { useFinishRun } from './use-finish-run'
 import { writeClipboard } from '@/lib/clipboard'
+import { useMessageQuotes } from './message-quotes-store'
+import { withMessageQuotesAndReview, type MessageQuote } from '@/lib/message-quotes'
 
 /**
  * The review gate (spec 009, §"Task thread" review bullet) on the new surface — cezar's core
@@ -51,7 +53,7 @@ import { writeClipboard } from '@/lib/clipboard'
 /** The review gate's attention, from the one canonical function — blue, pulsing: waiting on you. */
 const REVIEW_GATE = deriveAttention({ status: 'review' })
 
-export function ReviewPanel({ run, diffComments }: { run: ApiRun; diffComments?: DiffComments }) {
+export function ReviewPanel({ run, diffComments, messageQuotes }: { run: ApiRun; diffComments?: DiffComments; messageQuotes?: MessageQuotes }) {
   return (
     <section data-slot="review-panel" aria-label="Review the changes" className="flex flex-col gap-3">
       {/* The review gate waits on a person: the banner wears `deriveAttention`'s tone for `review`
@@ -72,20 +74,27 @@ export function ReviewPanel({ run, diffComments }: { run: ApiRun; diffComments?:
       </div>
 
       <RunDiff runId={run.id} />
-      <ReviewActions run={run} diffComments={diffComments} />
+      <ReviewActions run={run} diffComments={diffComments} messageQuotes={messageQuotes} />
     </section>
   )
 }
 
 // ---- notes + exits --------------------------------------------------------------------------
 
-function ReviewActions({ run, diffComments }: { run: ApiRun; diffComments?: DiffComments }) {
+type MessageQuotes = {
+  quotes: readonly MessageQuote[]
+  submit: <T>(send: (quotes: readonly MessageQuote[]) => Promise<T>) => Promise<T>
+}
+
+function ReviewActions({ run, diffComments, messageQuotes: providedQuotes }: { run: ApiRun; diffComments?: DiffComments; messageQuotes?: MessageQuotes }) {
   const queryClient = useQueryClient()
   const notesRef = useRef<HTMLTextAreaElement>(null)
   // Review notes are the second-longest thing anyone types into a task, and they are typed while
   // reading a diff — the exact moment a user opens another task to compare (#939). Kept in the
   // draft store like the composer: restored on return, cleared only when the notes go back.
   const draft = useDraft(run.id, 'review-notes')
+  const storedQuotes = useMessageQuotes(run.id)
+  const messageQuotes = providedQuotes ?? storedQuotes
   const notes = draft.text
   const setNotes = draft.setText
   const [manual, setManual] = useState<string | null>(null)
@@ -113,15 +122,15 @@ function ReviewActions({ run, diffComments }: { run: ApiRun; diffComments?: Diff
       // and a rejected send-back leaves them in the box AND in the store.
       // The line comments go with the notes, and are dropped on the same terms: only once the
       // send-back has landed.
-      const deliver = async (held: Parameters<typeof messageWithReview>[1]) => {
+      const deliver = async (held: Parameters<typeof messageWithReview>[1], heldQuotes: readonly MessageQuote[]) => {
         // Checked against the cap with the prefix it actually goes out with.
-        const message = `Review feedback:\n${messageWithReview(text, held)}`
+        const message = `Review feedback:\n${withMessageQuotesAndReview(text, heldQuotes, held)}`
         if (message.length > MESSAGE_TEXT_MAX) {
           throw new Error('Too long with the diff comments attached — shorten the notes or remove some comments.')
         }
         return deliverPrompt(message, [])
       }
-      return draft.submit(() => (diffComments ? diffComments.submit(deliver) : deliver([])))
+      return draft.submit(() => messageQuotes.submit((heldQuotes) => diffComments ? diffComments.submit((held) => deliver(held, heldQuotes)) : deliver([], heldQuotes)))
     },
     onSuccess: (result) => {
       if (result === null) return
