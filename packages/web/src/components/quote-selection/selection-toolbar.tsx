@@ -2,27 +2,39 @@ import { QuoteIcon, XIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { QUOTE_MAX } from '@/lib/message-quotes'
+import { isCoarsePointer } from './touch'
 import { captureFromSelection, captureRange, QUOTE_ACTION_ATTR, type QuoteCapture } from './types'
 
 const GAP = 8
 const HEIGHT = 44
 
+/** The Quote action's keyboard shortcut, matched by physical key: on a Mac ⌥Q reports `œ`. */
+export const QUOTE_SHORTCUT = 'Alt+Q'
+
+function isQuoteKey(event: KeyboardEvent): boolean {
+  const q = event.code ? event.code === 'KeyQ' : event.key.toLowerCase() === 'q'
+  return q && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey
+}
+
 /**
- * The last valid capture. A collapsed selection keeps it: on touch, tapping the toolbar collapses
- * the selection before `click` (spec 2026-11-20, § 1). A new non-empty selection replaces it; a
- * pointerdown outside every `data-quote-action` element, or its source leaving the DOM, drops it.
+ * The last valid capture. A new non-empty selection replaces it; a pointerdown outside every
+ * `data-quote-action` element, or its source leaving the DOM, drops it. A collapsed selection
+ * drops it too, except on touch: there a tap on the toolbar or the composer chip collapses the
+ * selection before `click` (spec 2026-11-20, § 1). `enabled: false` listens to nothing.
  */
-export function useMessageSelection(): QuoteCapture | null {
+export function useMessageSelection(enabled = true): QuoteCapture | null {
   const [capture, setCapture] = useState<QuoteCapture | null>(null)
   const pending = useRef<number | null>(null)
   useEffect(() => {
+    if (!enabled) return
     const update = () => {
       if (pending.current !== null) return
       pending.current = requestAnimationFrame(() => {
         pending.current = null
         const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
         if (!selection || selection.isCollapsed) {
-          setCapture((current) => (current && !current.source.isConnected ? null : current))
+          const keep = isCoarsePointer()
+          setCapture((current) => (current && keep && current.source.isConnected ? current : null))
           return
         }
         setCapture(captureFromSelection(selection))
@@ -39,9 +51,10 @@ export function useMessageSelection(): QuoteCapture | null {
       document.removeEventListener('selectionchange', update)
       document.removeEventListener('pointerdown', outside, true)
       if (pending.current !== null) cancelAnimationFrame(pending.current)
+      pending.current = null
     }
-  }, [])
-  return capture
+  }, [enabled])
+  return enabled ? capture : null
 }
 
 function anchorRect(capture: QuoteCapture): DOMRect | undefined {
@@ -53,7 +66,10 @@ function anchorRect(capture: QuoteCapture): DOMRect | undefined {
   return rects.item(rects.length - 1) ?? range.getBoundingClientRect()
 }
 
-/** Floating "Quote" action at the selection. Hides itself after Quote, Esc, or ✕ for that capture. */
+/**
+ * Floating "Quote" action at the selection. Hides itself after Quote, Esc, or ✕ for that capture.
+ * Alt+Q quotes from the keyboard: a fixed toolbar is not next to the selection in Tab order.
+ */
 export function SelectionToolbar({ capture, onQuote, onDismiss, showClose = false, placement = 'above' }: {
   capture: QuoteCapture
   onQuote: (capture: QuoteCapture) => void
@@ -71,6 +87,10 @@ export function SelectionToolbar({ capture, onQuote, onDismiss, showClose = fals
     setDismissed(capture)
     onDismiss?.()
   }, [capture, onDismiss])
+  const quote = useCallback(() => {
+    onQuote(capture)
+    dismiss()
+  }, [capture, dismiss, onQuote])
 
   const place = useCallback(() => {
     const rect = anchorRect(capture) ?? capture.source.getBoundingClientRect()
@@ -92,7 +112,13 @@ export function SelectionToolbar({ capture, onQuote, onDismiss, showClose = fals
 
   useEffect(() => {
     if (hidden) return
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') dismiss() }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismiss()
+      else if (isQuoteKey(event) && !event.repeat) {
+        event.preventDefault()
+        quote()
+      }
+    }
     // Capture phase: the transcript scroller is not the window, and scroll does not bubble.
     window.addEventListener('scroll', place, true)
     window.addEventListener('resize', place)
@@ -102,7 +128,7 @@ export function SelectionToolbar({ capture, onQuote, onDismiss, showClose = fals
       window.removeEventListener('resize', place)
       window.removeEventListener('keydown', onKey)
     }
-  }, [dismiss, hidden, place])
+  }, [dismiss, hidden, place, quote])
 
   if (hidden) return null
   const truncated = capture.excerpt.length === QUOTE_MAX && capture.excerpt.endsWith('…')
@@ -120,11 +146,10 @@ export function SelectionToolbar({ capture, onQuote, onDismiss, showClose = fals
         size="sm"
         variant="outline"
         className="pointer-coarse:min-h-11"
+        aria-keyshortcuts={QUOTE_SHORTCUT}
+        title={`Quote (${QUOTE_SHORTCUT})`}
         onPointerDown={(event) => event.preventDefault()}
-        onClick={() => {
-          onQuote(capture)
-          dismiss()
-        }}
+        onClick={quote}
       >
         <QuoteIcon aria-hidden="true" className="size-3.5" /> {truncated ? `Quote (first ${QUOTE_MAX} characters)` : 'Quote'}
       </Button>

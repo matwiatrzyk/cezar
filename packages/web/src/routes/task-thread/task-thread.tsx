@@ -40,7 +40,7 @@ import { E2eSetupVerdict } from './e2e-setup-verdict'
 import { useDraft } from './thread-draft'
 import { useDiffComments } from './diff-comments'
 import { useMessageQuotes } from './message-quotes-store'
-import type { QuoteCapture } from '@/components/quote-selection'
+import { useCoarsePointer, useMessageSelection, type QuoteCapture } from '@/components/quote-selection'
 import { TaskComposer, TaskDock } from './task-composer'
 import { WorkingIndicator } from './thread-items'
 import { useContinueAction } from './follow-up-engine'
@@ -66,6 +66,7 @@ import {
   buildTranscriptRows,
   mainTranscriptSections,
   placeArtifactRows,
+  quoteOwnerOf,
   useQuoteJump,
   type TranscriptMessageActions,
 } from './session-transcript'
@@ -293,11 +294,20 @@ export function ThreadView({
   // Line comments left on the Changes tab — draft items that ride the next message (self-review).
   const diffComments = useDiffComments(run.id)
   const messageQuotes = useMessageQuotes(run.id)
+  // One selection listener for the transcript's toolbar and the composer's touch chip (spec § 1).
+  const selection = useMessageSelection()
+  const [quoteHandled, setQuoteHandled] = useState<QuoteCapture | null>(null)
+  const quoteCapture = selection !== null && selection !== quoteHandled && selection.source.dataset.quoteOwner === quoteOwnerOf(run.id, 'main') ? selection : null
+  const quoteCaptureRef = useRef(quoteCapture)
+  quoteCaptureRef.current = quoteCapture
+  const coarsePointer = useCoarsePointer()
   const onQuote = useCallback((capture: QuoteCapture) => {
     const { source: _source, ...quote } = capture
+    setQuoteHandled(capture)
     messageQuotes.add(quote)
     document.querySelector<HTMLTextAreaElement>('[data-slot="composer"] textarea')?.focus()
   }, [messageQuotes])
+  const onQuoteDismiss = useCallback(() => setQuoteHandled(quoteCaptureRef.current), [])
 
   // The queued-run affordances (#472), passed only while the run is queued — so the bubbles
   // go read-only on the next `run` SSE frame once it starts. The bubbles await these promises
@@ -428,6 +438,8 @@ export function ThreadView({
           renderMode={mode}
           rowModels={rows}
           onQuote={onQuote}
+          quoteCapture={quoteCapture}
+          onQuoteDismiss={onQuoteDismiss}
           onJump={onJumpToQuote}
         />
 
@@ -605,6 +617,8 @@ export function ThreadView({
           draft={draft}
           diffComments={diffComments}
           messageQuotes={messageQuotes}
+          quoteSelection={coarsePointer ? quoteCapture : null}
+          onQuoteSelection={onQuote}
           continueAction={continueAction}
           getMentionCandidates={() => threadFilePaths(thread)}
         /> : <p className="px-1 text-xs text-muted-foreground">Resolve the worktree operation above before continuing this task.</p>}

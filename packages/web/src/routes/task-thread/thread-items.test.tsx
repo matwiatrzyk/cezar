@@ -749,7 +749,7 @@ describe('UserBubble quotes', () => {
     expect(order).toEqual(['quote-cards', 'review-comments'])
     expect(screen.getByText('Please look')).toBeTruthy()
     // A sent card jumps by its turn, even when that turn is not loaded yet.
-    expect(screen.getByRole('button', { name: 'Jump to message' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Jump to message: From assistant message #4' })).toBeTruthy()
   })
 
   it('marks the typed text as a quote body only when the transcript takes quotes', () => {

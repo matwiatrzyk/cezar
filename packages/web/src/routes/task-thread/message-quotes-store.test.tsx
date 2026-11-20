@@ -4,13 +4,20 @@ import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
+import { toast } from '@/components/ui/toaster'
 import type { MessageQuote } from '@/lib/message-quotes'
 
 import { useMessageQuotes } from './message-quotes-store'
 
+vi.mock('@/components/ui/toaster', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/ui/toaster')>()),
+  toast: vi.fn(),
+}))
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.mocked(toast).mockClear()
 })
 
 const Q1: MessageQuote = { id: 'q1', ref: 1, role: 'assistant', excerpt: 'first', code: false, body: 'one' }
@@ -91,5 +98,23 @@ describe('message quote drafts', () => {
     // q1 went as it was sent; q2 changed after it was captured; the new one was never sent.
     expect(view.result.current.quotes.map((q) => q.excerpt)).toEqual(['second', 'added meanwhile'])
     await waitFor(() => expect(server.stored().map((q) => q.excerpt)).toEqual(['second', 'added meanwhile']))
+  })
+
+  it('refuses a 13th quote with a toast, and ignores a duplicate silently', async () => {
+    const twelve = Array.from({ length: 12 }, (_, i): MessageQuote => ({ id: `q${i}`, ref: i, role: 'assistant', excerpt: `quote ${i}`, code: false, body: '' }))
+    const server = statefulServer(twelve)
+    const view = openWindow()
+    await waitFor(() => expect(view.result.current.quotes).toHaveLength(12))
+
+    let added: boolean | undefined
+    act(() => { added = view.result.current.add({ ref: 3, role: 'assistant', excerpt: 'quote 3', code: false }) })
+    expect(added).toBe(true)
+    expect(toast).not.toHaveBeenCalled()
+
+    act(() => { added = view.result.current.add(capture('one too many')) })
+    expect(added).toBe(false)
+    expect(toast).toHaveBeenCalledWith('Up to 12 quotes per message — send these first.')
+    expect(view.result.current.quotes).toHaveLength(12)
+    expect(server.stored()).toHaveLength(12)
   })
 })

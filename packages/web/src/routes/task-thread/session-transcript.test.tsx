@@ -749,6 +749,58 @@ describe('quoting in the transcript', () => {
     expect(document.querySelector('[data-slot="quote-selection-toolbar"]')).not.toBeNull()
   })
 
+  const quoteBody = () => document.querySelector<HTMLElement>('[data-quote-body]')!
+  const placeBody = () => {
+    const body = quoteBody()
+    body.getBoundingClientRect = () => ({ top: 200, bottom: 220, left: 0, right: 100, width: 100, height: 20, x: 0, y: 200, toJSON: () => ({}) })
+    return body
+  }
+  const touch = (coarse: boolean) => vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: coarse && query === '(pointer: coarse)', media: query, addEventListener: () => {}, removeEventListener: () => {},
+  }))
+
+  it('places the toolbar below the selection on touch, above it otherwise', () => {
+    const onQuote = vi.fn()
+    for (const [coarse, top] of [[false, '156px'], [true, '228px']] as const) {
+      touch(coarse)
+      const view = render(<SessionTranscript runId="r1" viewId="main" sections={quoteSections} mode="document" onQuote={onQuote} />, { wrapper })
+      quoteMocks.capture = { source: placeBody(), excerpt: 'x', code: false, role: 'user' }
+      view.rerender(<SessionTranscript runId="r1" viewId="main" sections={quoteSections} mode="document" onQuote={onQuote} />)
+      expect(document.querySelector<HTMLElement>('[data-slot="quote-selection-toolbar"]')!.style.top).toBe(top)
+      cleanup()
+      quoteMocks.capture = null
+    }
+  })
+
+  it('uses a host-owned capture and reports a dismissal', () => {
+    const onQuoteDismiss = vi.fn()
+    const view = render(<SessionTranscript runId="r1" viewId="main" sections={quoteSections} mode="document" onQuote={vi.fn()} quoteCapture={null} />, { wrapper })
+    // The host's capture wins over the transcript's own listener.
+    quoteMocks.capture = { source: quoteBody(), excerpt: 'x', code: false, role: 'user' }
+    view.rerender(<SessionTranscript runId="r1" viewId="main" sections={quoteSections} mode="document" onQuote={vi.fn()} quoteCapture={null} />)
+    expect(document.querySelector('[data-slot="quote-selection-toolbar"]')).toBeNull()
+
+    const capture = { source: quoteBody(), excerpt: 'x', code: false, role: 'user' as const }
+    view.rerender(<SessionTranscript runId="r1" viewId="main" sections={quoteSections} mode="document" onQuote={vi.fn()} quoteCapture={capture} onQuoteDismiss={onQuoteDismiss} />)
+    expect(document.querySelector('[data-slot="quote-selection-toolbar"]')).not.toBeNull()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onQuoteDismiss).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-slot="quote-selection-toolbar"]')).toBeNull()
+  })
+
+  it('does not re-bind the toolbar listeners on a streaming render', () => {
+    const onQuote = vi.fn()
+    const live = (tail: string): TranscriptSection[] => [{ ...quoteSections[0]!, entries: [...quoteSections[0]!.entries, { kind: 'message', id: 'tail', role: 'assistant', text: tail }] }]
+    const view = render(<SessionTranscript runId="r1" viewId="main" sections={live('Wri')} mode="document" onQuote={onQuote} />, { wrapper })
+    quoteMocks.capture = { source: quoteBody(), excerpt: 'x', code: false, role: 'user' }
+    view.rerender(<SessionTranscript runId="r1" viewId="main" sections={live('Writ')} mode="document" onQuote={onQuote} />)
+    expect(document.querySelector('[data-slot="quote-selection-toolbar"]')).not.toBeNull()
+    const bind = vi.spyOn(window, 'addEventListener')
+    view.rerender(<SessionTranscript runId="r1" viewId="main" sections={live('Writing')} mode="document" onQuote={onQuote} />)
+    expect(bind.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(0)
+    bind.mockRestore()
+  })
+
   it('keeps settled rows when the caller passes a fresh onJump each render', () => {
     const renderAsk = vi.fn(() => <p>ask</p>)
     const live = (tail: string): TranscriptSection[] => [{

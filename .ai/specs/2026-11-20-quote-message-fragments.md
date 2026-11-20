@@ -51,17 +51,26 @@ quoting tool output or terminal panes, and quoting inside sub-agent panels
 - **Desktop**: a small floating toolbar with one action, **Quote**, sits 8 px above the
   selection's last client rect (below it when it would leave the viewport). Its `pointerdown` is
   `preventDefault`ed so the selection stays. It adds the quote and focuses the composer. The note
-  is added from the chip (§ 4). It closes on Esc, a collapsed selection, the source row leaving the
-  DOM, or a click elsewhere.
+  is added from the chip (§ 4). It closes on Esc, a collapsed selection (mouse or keyboard), the
+  source row leaving the DOM, or a click elsewhere.
 - The toolbar follows the text: its position is recomputed on scroll of the transcript scroller
   and on resize of its content. A reader pinned to the tail sees the transcript move under the
   selection on every streamed delta (`thread-scroller.tsx`).
-- **Touch**: the native selection callout owns the space above the selection, so the toolbar
-  goes **below** it. On phones a "Quote selection" chip also shows in the composer's `draftItems`
-  row while a capture exists. Both are 44 px targets. This is the one part that cannot be proven
-  in the dry-run e2e and needs a pass on a real iOS and Android device.
-- **Keyboard**: a selection made with Shift+arrows shows the same toolbar, and Tab from the
-  selection reaches its button. No new shortcut.
+- **Touch** (`matchMedia('(pointer: coarse)')`, `useCoarsePointer`): the native selection
+  callout owns the space above the selection, so the toolbar goes **below** it. A "Quote
+  selection" chip (`QuoteSelectionChip`) also shows in the composer's `draftItems` row while a
+  capture exists; it adds the quote exactly as the toolbar's Quote does. Both are 44 px targets
+  and carry `data-quote-action`, so their `pointerdown` keeps the capture. On touch a collapsed
+  selection keeps the capture (the tap collapses it before `click`); elsewhere it drops it. In the
+  task thread `ThreadView` owns the one `useMessageSelection()` and hands the capture to both the
+  transcript's toolbar and the composer's chip; once quoted or dismissed, that capture is hidden
+  from both. The manager chat exports the same chip and hook but wires them separately. The real
+  selection callout cannot be proven in the dry-run e2e and needs a pass on a real iOS and
+  Android device.
+- **Keyboard**: a selection made with Shift+arrows (caret browsing) shows the same toolbar.
+  The toolbar is `position: fixed` and is not beside the selection in Tab order, so **Alt+Q**
+  (⌥Q, matched by physical key) quotes while it is open; the Quote button announces it with
+  `aria-keyshortcuts="Alt+Q"` and a tooltip. Esc closes it.
 - The existing "click does nothing while text is selected" guards (`task-workspace.tsx`,
   `line-comments.tsx`) stay as they are.
 
@@ -95,7 +104,8 @@ interface MessageQuote {
   `RANGE_EXCERPT_MAX` and `DESIGN_PICKS_MAX` exist: every quote lives in one draft entry capped at
   `DRAFT_TEXT_MAX`, and a rejected write is silent. A longer selection is cut with `…`, and the
   toolbar says "Quote (first 2000 characters)".
-- The same `ref` and excerpt twice adds nothing.
+- The same `ref` and excerpt twice adds nothing, silently. A 13th quote is refused with a
+  toast, "Up to 12 quotes per message — send these first.", and `add` returns `false`.
 - A quote from a turn with no source seq (`turn-fallback-<n>`, old recordings) has no stable
   `ref`. It is still quotable and is sent without the `#n`. Its card has no jump.
 
@@ -169,9 +179,13 @@ Quoted from the conversation:
 
 ### 5. In the transcript
 
-- A sent message whose text holds a quotes block renders its lead, then a `QuoteCardsBlock`: the
-  label, the excerpt (blockquote or code) and the note. The header is a **Jump to message** button
-  when the item has a `#n`.
+- A sent message whose text holds a quotes block renders its lead, then `QuoteCards`: the
+  label, the excerpt (blockquote or code) and the note. The header has a **Jump to message**
+  button when the host can resolve the source; its accessible name carries the label
+  (`Jump to message: From assistant message #412`), so a list of buttons is told apart.
+- Card labels: `From assistant message #n`, `From your earlier message #n`, and, in the task
+  thread only, `From the task description` for a user quote with ref 0. The manager chat's seq 0
+  is an ordinary message: a host that passes its own `canJump` gets `taskDescription` off.
 - Task: `UserText` in `thread-items.tsx` gains the second parser. Manager: `manager-user-bubble`
   is a plain `whitespace-pre-wrap` paragraph today, not Markdown, so it gains the same branch and
   the lead stays the plain text it is.
@@ -234,7 +248,9 @@ Later, only if asked: quoting tool output and sub-agent panels, and server-side 
 - Unit (vitest): format/parse round-trip (prose, code with ``` inside, multi-line, empty note, a
   note that opens with a fence, no `#n`), the combined block with diff comments in both parse
   directions and its length guard, caps and dedupe, the one-message selection rule, capture
-  surviving a collapsed selection, the slash-command rule, Send back carrying quotes, a failed
+  surviving a collapsed selection on touch and dropped by a keyboard collapse elsewhere, Alt+Q,
+  the touch chip in the task composer, distinct Jump names, the task-description card label,
+  the 13th-quote toast, the slash-command rule, Send back carrying quotes, a failed
   send keeping both lists, draft merge across two windows, and the unknown-block fallback.
 - `diff-comments-store.test.tsx` passes unchanged after the store is made generic.
 - Manager: `/new` with quotes stays a command and keeps them, quotes survive a chat switch, and
