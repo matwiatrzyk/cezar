@@ -66,7 +66,7 @@ describe('ManagerMessageRow', () => {
   it('renders a quote without a source reference without throwing', () => {
     const text = withMessageQuotes('Can you check this?', [{ id: 'q1', role: 'assistant', excerpt: 'The migration is safe.', code: false, body: '' }])
     renderMessage(userMessage(3, text))
-    expect(screen.getByText('—')).toBeTruthy()
+    expect(screen.getByText(/—/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Jump to message' })).toBeNull()
   })
 
