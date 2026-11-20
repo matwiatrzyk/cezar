@@ -49,7 +49,8 @@ import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered, useManagerChatOpened } from '@/lib/manager-telemetry'
 import { isNearBottom } from '@/routes/task-thread/thread-scroll'
-import { normalizeMessageQuotes, withMessageQuotes, type MessageQuote } from '@/lib/message-quotes'
+import { capQuoteExcerpt, normalizeMessageQuotes, QUOTES_MAX, withMessageQuotes, type MessageQuote } from '@/lib/message-quotes'
+import { MESSAGE_TEXT_MAX } from '@/routes/task-thread/diff-comments'
 import { QuoteChips, SelectionToolbar, useMessageSelection, type QuoteCapture } from '@/components/quote-selection'
 import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
@@ -532,9 +533,16 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   }), [id])
   const addQuote = useCallback((selected: QuoteCapture) => {
     const { source: _source, ...rest } = selected
+    const excerpt = capQuoteExcerpt(rest.excerpt)
+    // A duplicate is a no-op; a 13th would be dropped by normalizing, so say so instead.
+    if (quotes.some((quote) => quote.role === rest.role && quote.ref === rest.ref && quote.excerpt === excerpt)) return
+    if (quotes.length >= QUOTES_MAX) {
+      toast(`Up to ${QUOTES_MAX} quotes per message — send these first.`, { tone: 'danger' })
+      return
+    }
     editQuotes((current) => normalizeMessageQuotes([...current, { ...rest, id: quoteId(), body: '' }]))
     document.querySelector<HTMLTextAreaElement>('[data-route="manager-chat"] [data-slot="composer"] textarea')?.focus()
-  }, [editQuotes])
+  }, [editQuotes, quotes])
   const removeQuote = useCallback((quoteIdToRemove: string) => editQuotes((current) => current.filter((quote) => quote.id !== quoteIdToRemove)), [editQuotes])
   const changeQuote = useCallback((quote: MessageQuote) => editQuotes((current) => current.map((item) => item.id === quote.id ? quote : item)), [editQuotes])
   const returnedDecision = useRef('')
@@ -668,6 +676,18 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const deliver = async (text: string, attachments: AttachmentEntry[], via: 'composer' | 'chip') => {
     // A command takes no files, so a message that has them is a message.
     const command = attachments.length > 0 ? null : parseManagerCommand(text)
+    // Only the composer carries quotes: a command or a quick prompt goes without them, and they stay
+    // as chips (spec 2026-11-20, § 4 and Decided differently).
+    const carried = command === null && via === 'composer' ? quotes : []
+    const body = carried.length > 0 ? withMessageQuotes(text, carried, { taskDescription: false }) : command?.prompt ?? text
+    // Refused here, before anything is spent: the composer keeps the text and the quotes stay.
+    if (carried.length > 0 && body.length > MESSAGE_TEXT_MAX) {
+      const attached = carried.length === 1 ? 'the quote' : `the ${carried.length} quotes`
+      throw new Error(`Too long with ${attached} attached — shorten the message or remove some quotes.`)
+    }
+    if (command !== null && via === 'composer' && quotes.length > 0) {
+      toast(`Quotes kept — /${command.name} is a command, so they go with your next message.`)
+    }
     scroll.jump()
     lastSent.current = Date.now()
     if (command?.name === 'stop') return stopManager(id)
@@ -676,9 +696,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
       toast('Check started')
       return undefined
     }
-    // A command goes without quotes, and they stay as chips (spec 2026-11-20, § 4).
-    const carried = command === null ? quotes : []
-    const sent = await sendManagerMessage(id, carried.length > 0 ? withMessageQuotes(text, carried, { taskDescription: false }) : command?.prompt ?? text, attachments)
+    const sent = await sendManagerMessage(id, body, attachments)
     if (carried.length > 0) {
       // Only what was sent: a quote added while the send was in flight stays.
       const sentIds = new Set(carried.map((quote) => quote.id))
