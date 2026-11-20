@@ -1,8 +1,11 @@
-import { memo, useMemo, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
 
 import type { ApiRun, RunArtifact, UiMessageItem, UiReasoningItem, UiToolItem } from '@open-mercato/cezar-api-client'
 import type { MessageQuote } from '@/lib/message-quotes'
 import { sameData } from '@/lib/same-data'
+import type { RunHistoryState } from '@/api/run-history'
+import { highlightJumpTarget, untilFrame } from '@/components/my-messages/use-my-messages-nav'
+import { toast } from '@/components/ui/toaster'
 
 import { byNewest } from '../task-assets/assets-model'
 import { cardableArtifacts, ThreadArtifactCards } from '../task-assets/thread-artifact-cards'
@@ -30,6 +33,7 @@ import {
   type ThreadRow,
   type ThreadScrollControls,
 } from './thread-scroller'
+import { revealThreadRow } from './use-thread-my-messages'
 import type {
   ThreadAsk,
   ThreadEntry,
@@ -294,11 +298,15 @@ export function SessionTranscript({
   )
   const internalScroll = useThreadScroll(`${runId}:${viewId}`, { surface: mode })
   const controls = scrollControls ?? internalScroll
+  // Only the main document's top-level messages are quotable; panels are a non-goal (spec § Non-goals).
+  const quoteOwner = mode === 'document' && onQuote !== undefined ? `${runId}:${viewId}` : undefined
   const capture = useMessageSelection()
-  const resolveQuote = useMemo(() => (quote: MessageQuote): MessageQuote => {
-    const rowKey = quoteTargetRowKey(rowModels, quote)
-    return rowKey === undefined ? quote : { ...quote, rowKey }
-  }, [rowModels])
+  const ownCapture = quoteOwner !== undefined && capture?.source.dataset.quoteOwner === quoteOwner ? capture : null
+  // A stable identity, so a caller's fresh arrow does not re-render every memoized row.
+  const onJumpRef = useRef(onJump)
+  onJumpRef.current = onJump
+  const stableJump = useCallback((quote: MessageQuote) => onJumpRef.current?.(quote), [])
+  const jump = onJump !== undefined ? stableJump : undefined
   const rows = useMemo<ThreadRow[]>(
     () =>
       rowModels.map((row) => ({
@@ -309,12 +317,12 @@ export function SessionTranscript({
             row={row}
             actions={messageActions?.[row.key]}
             renderAsk={renderAsk}
-            onJump={onJump}
-            resolveQuote={resolveQuote}
+            quoteOwner={quoteOwner}
+            onJump={jump}
           />
         ),
       })),
-    [messageActions, onJump, renderAsk, resolveQuote, rowModels, runId],
+    [messageActions, jump, quoteOwner, renderAsk, rowModels, runId],
   )
   const rowMode = renderMode ?? threadRenderMode('', rows.length)
 
@@ -327,7 +335,7 @@ export function SessionTranscript({
 
   return (
     <ThreadCardCache runId={runId}>
-      {capture && onQuote ? <SelectionToolbar capture={capture} onQuote={onQuote} onDismiss={() => window.getSelection()?.removeAllRanges()} /> : null}
+      {ownCapture && onQuote ? <SelectionToolbar capture={ownCapture} onQuote={onQuote} onDismiss={() => window.getSelection()?.removeAllRanges()} /> : null}
       {mode === 'panel' ? (
         <div
           data-slot="transcript-viewport"
@@ -352,22 +360,24 @@ export function SessionTranscript({
   )
 }
 
+type QuoteJump = (quote: MessageQuote) => void
+
 function TranscriptRow({
   runId,
   row,
   actions,
   renderAsk,
+  quoteOwner,
   onJump,
-  resolveQuote,
 }: {
   runId: string
   row: TranscriptRowModel
   actions?: TranscriptMessageActions
   renderAsk?: (ask: ThreadAsk) => ReactNode
-  onJump?: (quote: MessageQuote) => void
-  resolveQuote?: (quote: MessageQuote) => MessageQuote
+  quoteOwner?: string
+  onJump?: QuoteJump
 }) {
-  return renderRowContent(runId, row, actions, renderAsk, onJump, resolveQuote)
+  return renderRowContent(runId, row, actions, renderAsk, quoteOwner, onJump)
 }
 
 const MemoizedRow = memo(
@@ -376,8 +386,8 @@ const MemoizedRow = memo(
     before.runId === after.runId &&
     before.actions === after.actions &&
     before.renderAsk === after.renderAsk &&
+    before.quoteOwner === after.quoteOwner &&
     before.onJump === after.onJump &&
-    before.resolveQuote === after.resolveQuote &&
     sameData(before.row, after.row),
 )
 
@@ -386,12 +396,12 @@ function renderRowContent(
   row: TranscriptRowModel,
   actions: TranscriptMessageActions | undefined,
   renderAsk: ((ask: ThreadAsk) => ReactNode) | undefined,
-  onJump: ((quote: MessageQuote) => void) | undefined,
-  resolveQuote: ((quote: MessageQuote) => MessageQuote) | undefined,
+  quoteOwner: string | undefined,
+  onJump: QuoteJump | undefined,
 ): ReactNode {
   switch (row.content.kind) {
     case 'user-message':
-      return <TranscriptUserBubble runId={runId} message={row.content.message} actions={actions} rowKey={row.key} onJump={onJump} resolveQuote={resolveQuote} />
+      return <TranscriptUserBubble runId={runId} rowKey={row.key} message={row.content.message} actions={actions} quoteOwner={quoteOwner} onJump={onJump} />
     case 'day-separator':
       return <DaySeparator ts={row.content.ts} />
     case 'turn-time':
@@ -404,43 +414,125 @@ function renderRowContent(
     case 'artifacts':
       return <ThreadArtifactCards runId={runId} artifacts={row.content.artifacts} />
     case 'block':
-      return <ThreadBlockRenderer block={row.content.block} scope={row.scope} renderAsk={renderAsk} rowKey={row.key} onJump={onJump} resolveQuote={resolveQuote} />
+      return <ThreadBlockRenderer block={row.content.block} scope={row.scope} renderAsk={renderAsk} quoteOwner={quoteOwner} onJump={onJump} />
     default:
       return assertNever(row.content)
   }
 }
 
-/** Resolve the compact role/ref identity persisted in a sent quote to a real transcript row. */
-export function quoteTargetRowKey(rows: readonly TranscriptRowModel[], quote: Pick<MessageQuote, 'role' | 'ref' | 'rowKey'>): string | undefined {
-  if (quote.rowKey !== undefined) return quote.rowKey
-  if (quote.ref === undefined) return undefined
-  if (quote.role === 'user') return quote.ref === 0 ? 'task' : `turn-seq-${quote.ref}:user`
-  const scope = `turn-seq-${quote.ref}`
-  return rows.find((row) => row.scope === scope && row.content.kind === 'block' && containsAssistantMessage(row.content.block))?.key
+/** The `#n` of a turn scope (`turn-seq-<n>`); undefined for fallback and attributed sections. */
+function turnRef(scope: string): number | undefined {
+  const match = /^turn-seq-(\d+)$/.exec(scope)
+  return match ? Number(match[1]) : undefined
 }
 
-function containsAssistantMessage(block: ThreadBlock): boolean {
-  if (block.kind === 'entry') return block.entry.kind === 'message' && block.entry.role === 'assistant'
-  if (block.kind === 'tool-card') return block.children.some((entry) => entry.kind === 'message' && entry.role === 'assistant')
-  if (block.kind === 'streak') return block.blocks.some(containsAssistantMessage)
-  return false
+/** The `#n` a user row's quote carries: 0 for the task description, the turn's seq otherwise. */
+function userRowRef(key: string): number | undefined {
+  if (key === 'task') return 0
+  const match = /^turn-seq-(\d+):user$/.exec(key)
+  return match ? Number(match[1]) : undefined
+}
+
+const plainText = (text: string) => text.replace(/[`*_~#>|[\]]/g, '').replace(/\s+/g, ' ').trim()
+
+/**
+ * The row a quote's jump lands on (spec § 5): its exact row when loaded; for an assistant quote,
+ * the turn's top-level message holding the excerpt's first line, else the turn's first one.
+ */
+export function quoteTargetRowKey(
+  rows: readonly TranscriptRowModel[],
+  quote: Pick<MessageQuote, 'role' | 'ref' | 'rowKey'> & { excerpt?: string },
+): string | undefined {
+  if (quote.rowKey !== undefined && rows.some((row) => row.key === quote.rowKey)) return quote.rowKey
+  if (quote.ref === undefined) return undefined
+  if (quote.ref === 0 || quote.role === 'user') {
+    const key = quote.ref === 0 ? 'task' : `turn-seq-${quote.ref}:user`
+    return rows.some((row) => row.key === key) ? key : undefined
+  }
+  const scope = `turn-seq-${quote.ref}`
+  const candidates = rows.filter((row) => row.scope === scope && assistantText(row) !== undefined)
+  const firstLine = plainText(quote.excerpt?.split('\n').find((line) => line.trim() !== '') ?? '')
+  const exact = firstLine === '' ? undefined : candidates.find((row) => plainText(assistantText(row)!).includes(firstLine))
+  return (exact ?? candidates[0])?.key
+}
+
+function assistantText(row: TranscriptRowModel): string | undefined {
+  if (row.content.kind !== 'block' || row.content.block.kind !== 'entry') return undefined
+  const entry = row.content.block.entry
+  return entry.kind === 'message' && entry.role === 'assistant' ? entry.text : undefined
+}
+
+/** True once the turn's opening is loaded: its user row, or any older turn above it. */
+function turnStartLoaded(rows: readonly TranscriptRowModel[], ref: number): boolean {
+  if (ref === 0) return rows.some((row) => row.key === 'task')
+  return rows.some((row) => row.key === `turn-seq-${ref}:user` || (turnRef(row.scope) ?? Infinity) < ref)
+}
+
+/**
+ * A sent quote's Jump to message (spec § 5): pages back until the quoted turn is loaded, then
+ * reveals the row with the #2218 landing ring. A source that is gone toasts and does not scroll.
+ */
+export function useQuoteJump({
+  rows,
+  history,
+  scroll,
+}: {
+  rows: readonly TranscriptRowModel[]
+  history: Pick<RunHistoryState, 'hasOlder' | 'loadOlder'> | undefined
+  scroll: Pick<ThreadScrollControls, 'scrollElRef' | 'revealRow'>
+}): QuoteJump {
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+  const historyRef = useRef(history)
+  historyRef.current = history
+  const scrollRef = useRef(scroll)
+  scrollRef.current = scroll
+  return useCallback((quote: MessageQuote) => {
+    void (async () => {
+      const ref = quote.ref
+      const settled = () => {
+        const current = rowsRef.current
+        if (quote.rowKey !== undefined && current.some((row) => row.key === quote.rowKey)) return true
+        return ref !== undefined && turnStartLoaded(current, ref)
+      }
+      while (!settled() && historyRef.current?.hasOlder) {
+        const before = rowsRef.current
+        try {
+          await historyRef.current.loadOlder()
+        } catch {
+          break
+        }
+        // The page resolves before its rows render.
+        await untilFrame(() => rowsRef.current !== before)
+      }
+      const key = quoteTargetRowKey(rowsRef.current, quote)
+      if (key === undefined) {
+        toast('That message is no longer in this transcript.', { tone: 'danger' })
+        return
+      }
+      const row = await revealThreadRow(scrollRef.current, key)
+      const target = row?.querySelector<HTMLElement>('[data-slot="user-bubble"], [data-slot="assistant-message"]') ?? row
+      if (target) highlightJumpTarget(target)
+    })()
+  }, [])
 }
 
 function TranscriptUserBubble({
   runId,
+  rowKey,
   message,
   actions,
-  rowKey,
+  quoteOwner,
   onJump,
-  resolveQuote,
 }: {
   runId: string
+  rowKey: string
   message: TranscriptUserMessage
   actions?: TranscriptMessageActions
-  rowKey: string
-  onJump?: (quote: MessageQuote) => void
-  resolveQuote?: (quote: MessageQuote) => MessageQuote
+  quoteOwner?: string
+  onJump?: QuoteJump
 }) {
+  const ref = userRowRef(rowKey)
   return (
     <UserBubble
       text={message.text}
@@ -453,10 +545,8 @@ function TranscriptUserBubble({
       removeLabel={actions?.removeLabel}
       draftRunId={actions?.draftSurface !== undefined ? runId : undefined}
       draftSurface={actions?.draftSurface}
-      quoteRef={rowKey === 'task' ? 0 : /^turn-seq-(\d+):user$/.exec(rowKey)?.[1] ? Number(/^turn-seq-(\d+):user$/.exec(rowKey)![1]) : undefined}
-      rowKey={rowKey}
+      {...(quoteOwner !== undefined ? { quoteSource: { owner: quoteOwner, ...(ref !== undefined ? { ref } : {}) } } : {})}
       onJump={onJump}
-      resolveQuote={resolveQuote}
     />
   )
 }
@@ -465,20 +555,19 @@ const ThreadBlockRenderer = memo(function ThreadBlockRenderer({
   block,
   scope,
   renderAsk,
-  rowKey,
+  quoteOwner,
   onJump,
-  resolveQuote,
 }: {
   block: ThreadBlock
   scope: string
   renderAsk?: (ask: ThreadAsk) => ReactNode
-  rowKey: string
-  onJump?: (quote: MessageQuote) => void
-  resolveQuote?: (quote: MessageQuote) => MessageQuote
+  /** Set only for a top-level row: messages nested in tool cards are not quotable. */
+  quoteOwner?: string
+  onJump?: QuoteJump
 }): ReactNode {
   switch (block.kind) {
     case 'entry':
-      return <ThreadEntryRenderer entry={block.entry} scope={scope} renderAsk={renderAsk} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
+      return <ThreadEntryRenderer entry={block.entry} scope={scope} renderAsk={renderAsk} quoteOwner={quoteOwner} onJump={onJump} />
     case 'tool-card':
       return (
         <ToolCard
@@ -486,7 +575,7 @@ const ThreadBlockRenderer = memo(function ThreadBlockRenderer({
           nested={block.children}
           cacheKey={`${scope}:${block.id}`}
           renderNested={(entries, nestedScope) => (
-            <GroupedEntries entries={entries} scope={nestedScope} renderAsk={renderAsk} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
+            <GroupedEntries entries={entries} scope={nestedScope} renderAsk={renderAsk} />
           )}
         />
       )
@@ -496,7 +585,7 @@ const ThreadBlockRenderer = memo(function ThreadBlockRenderer({
       return (
         <ToolStreak count={block.count}>
           {block.blocks.map((inner) => (
-            <ThreadBlockRenderer key={inner.id} block={inner} scope={scope} renderAsk={renderAsk} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
+            <ThreadBlockRenderer key={inner.id} block={inner} scope={scope} renderAsk={renderAsk} />
           ))}
         </ToolStreak>
       )
@@ -509,19 +598,13 @@ function GroupedEntries({
   entries,
   scope,
   renderAsk,
-  rowKey,
-  onJump,
-  resolveQuote,
 }: {
   entries: readonly ThreadEntry[]
   scope: string
   renderAsk?: (ask: ThreadAsk) => ReactNode
-  rowKey: string
-  onJump?: (quote: MessageQuote) => void
-  resolveQuote?: (quote: MessageQuote) => MessageQuote
 }) {
   return groupThreadItems([...entries]).map((block) => (
-    <ThreadBlockRenderer key={block.id} block={block} scope={scope} renderAsk={renderAsk} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
+    <ThreadBlockRenderer key={block.id} block={block} scope={scope} renderAsk={renderAsk} />
   ))
 }
 
@@ -529,24 +612,25 @@ function ThreadEntryRenderer({
   entry,
   scope,
   renderAsk,
-  rowKey,
+  quoteOwner,
   onJump,
-  resolveQuote,
 }: {
   entry: ThreadEntry
   scope: string
   renderAsk?: (ask: ThreadAsk) => ReactNode
-  rowKey: string
-  onJump?: (quote: MessageQuote) => void
-  resolveQuote?: (quote: MessageQuote) => MessageQuote
+  quoteOwner?: string
+  onJump?: QuoteJump
 }): ReactNode {
   switch (entry.kind) {
-    case 'message':
+    case 'message': {
+      const ref = turnRef(scope)
+      const quoteSource = quoteOwner !== undefined ? { owner: quoteOwner, ...(ref !== undefined ? { ref } : {}) } : undefined
       return entry.role === 'assistant' ? (
-        <AssistantMessage text={entry.text} quoteRef={/^turn-seq-(\d+)/.exec(scope)?.[1] ? Number(/^turn-seq-(\d+)/.exec(scope)![1]) : undefined} rowKey={rowKey} onJump={onJump} />
+        <AssistantMessage text={entry.text} quoteSource={quoteSource} />
       ) : (
-        <UserBubble text={entry.text} quoteRef={/^turn-seq-(\d+)/.exec(scope)?.[1] ? Number(/^turn-seq-(\d+)/.exec(scope)![1]) : undefined} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
+        <UserBubble text={entry.text} quoteSource={quoteSource} onJump={onJump} />
       )
+    }
     case 'reasoning':
       return <ReasoningItem text={entry.text} />
     case 'tool':
@@ -576,15 +660,13 @@ function assertNever(value: never): never {
   throw new Error(`Unhandled transcript variant: ${JSON.stringify(value)}`)
 }
 
-function sameThreadBlockProps(
-  previous: { block: ThreadBlock; scope: string; renderAsk?: (ask: ThreadAsk) => ReactNode; rowKey: string; onJump?: (quote: MessageQuote) => void; resolveQuote?: (quote: MessageQuote) => MessageQuote },
-  next: { block: ThreadBlock; scope: string; renderAsk?: (ask: ThreadAsk) => ReactNode; rowKey: string; onJump?: (quote: MessageQuote) => void; resolveQuote?: (quote: MessageQuote) => MessageQuote },
-): boolean {
+type ThreadBlockProps = { block: ThreadBlock; scope: string; renderAsk?: (ask: ThreadAsk) => ReactNode; quoteOwner?: string; onJump?: QuoteJump }
+
+function sameThreadBlockProps(previous: ThreadBlockProps, next: ThreadBlockProps): boolean {
   return (
     previous.scope === next.scope &&
-    previous.rowKey === next.rowKey &&
+    previous.quoteOwner === next.quoteOwner &&
     previous.onJump === next.onJump &&
-    previous.resolveQuote === next.resolveQuote &&
     sameThreadBlock(previous.block, next.block) &&
     (!containsAsk(next.block) || previous.renderAsk === next.renderAsk)
   )

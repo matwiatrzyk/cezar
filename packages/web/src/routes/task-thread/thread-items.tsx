@@ -36,7 +36,6 @@ import { cn } from '@/lib/utils'
 
 import { parseMessageWithQuotesAndReview } from '@/lib/message-quotes'
 import { QuoteCards, type MessageQuote } from '@/components/quote-selection'
-import { parseReviewMessage } from './diff-comments'
 import { Markdown } from './markdown'
 import { ReviewCommentsBlock } from './review-comments-block'
 import { useDraft } from './thread-draft'
@@ -98,10 +97,8 @@ export function UserBubble({
   removeLabel = 'Remove message',
   draftRunId,
   draftSurface,
-  quoteRef,
-  rowKey,
+  quoteSource,
   onJump,
-  resolveQuote,
 }: {
   text: string
   imageCount?: number
@@ -118,10 +115,10 @@ export function UserBubble({
    *  an editor whose text is restored but stays closed is state the user cannot see. */
   draftRunId?: string
   draftSurface?: string
-  quoteRef?: number
-  rowKey?: string
+  /** Present only on a top-level message of the transcript that takes quotes (spec
+   *  2026-11-20-quote-message-fragments § 1). */
+  quoteSource?: QuoteSource
   onJump?: (quote: MessageQuote) => void
-  resolveQuote?: (quote: MessageQuote) => MessageQuote
 }) {
   const missing = imageCount - images.length
   const [editing, setEditing] = useState(false)
@@ -300,7 +297,7 @@ export function UserBubble({
         </span>
       ) : null}
       {actionError ? <p role="alert" className="mb-1 text-xs text-danger">{actionError}</p> : null}
-      <UserText text={text} quoteRef={quoteRef} rowKey={rowKey} onJump={onJump} resolveQuote={resolveQuote} />
+      <UserText text={text} quoteSource={quoteSource} onJump={onJump} />
       {images.length > 0 ? (
         <span data-slot="user-images" className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
           {/* One list carries both kinds (#950), so the NAME decides how each entry renders: an
@@ -348,37 +345,58 @@ export function UserBubble({
  * tab) renders the review as comment cards under whatever was typed; anything else is the plain
  * Markdown it always was.
  */
-function UserText({ text, quoteRef, rowKey, onJump, resolveQuote }: { text: string; quoteRef?: number; rowKey?: string; onJump?: (quote: MessageQuote) => void; resolveQuote?: (quote: MessageQuote) => MessageQuote }) {
+function UserText({ text, quoteSource, onJump }: { text: string; quoteSource?: QuoteSource; onJump?: (quote: MessageQuote) => void }) {
   const parsed = useMemo(() => parseMessageWithQuotesAndReview(text), [text])
-  const review = parsed?.comments.length ? { lead: parsed.lead, items: parsed.comments } : parseReviewMessage(text)
-  const quoteBodyProps = {
-    'data-quote-body': '',
-    'data-quote-role': 'user',
-    ...(quoteRef === undefined ? {} : { 'data-quote-ref': String(quoteRef) }),
-    ...(rowKey === undefined ? {} : { 'data-row-key': rowKey }),
-  }
-  if (!review && !parsed) return <div {...quoteBodyProps}><Markdown breaks>{text}</Markdown></div>
+  const quotes = useMemo(() => parsed?.quotes.map(withQuoteLocator) ?? [], [parsed])
+  if (!parsed) return <QuoteBody role="user" source={quoteSource}><Markdown breaks>{text}</Markdown></QuoteBody>
+  // Wire order: typed text, quotes, then the review.
   return (
     <>
-      <div {...quoteBodyProps}>
-        {review?.lead !== '' ? <Markdown breaks>{parsed?.lead ?? review?.lead ?? text}</Markdown> : null}
-      </div>
-      {review?.items.length ? <ReviewCommentsBlock items={review.items} /> : null}
-      {parsed?.quotes.length ? <QuoteCards quotes={parsed.quotes.map((quote) => resolveQuote?.(quote) ?? quote)} onJump={onJump} /> : null}
+      {parsed.lead !== '' ? <QuoteBody role="user" source={quoteSource}><Markdown breaks>{parsed.lead}</Markdown></QuoteBody> : null}
+      {quotes.length > 0 ? <QuoteCards quotes={quotes} onJump={onJump} /> : null}
+      {parsed.comments.length > 0 ? <ReviewCommentsBlock items={parsed.comments} /> : null}
     </>
   )
 }
 
+/** Where a message sits for quoting: which transcript owns it and its turn's `#n`. */
+export interface QuoteSource {
+  owner: string
+  ref?: number
+}
+
+/** Wraps the text in the `data-quote-*` marks `captureFromSelection` reads; no wrapper at all
+ *  for a message that is not quotable. */
+function QuoteBody({ role, source, children }: { role: MessageQuote['role']; source: QuoteSource | undefined; children: ReactNode }) {
+  if (source === undefined) return children
+  return (
+    <div
+      data-quote-body=""
+      data-quote-role={role}
+      data-quote-owner={source.owner}
+      {...(source.ref === undefined ? {} : { 'data-quote-ref': String(source.ref) })}
+    >
+      {children}
+    </div>
+  )
+}
+
+/** A sent quote's jump locator: the user row key, or the assistant turn's scope. The jump itself
+ *  resolves the exact row once that turn is paged in (`quoteTargetRowKey`). */
+export function withQuoteLocator(quote: MessageQuote): MessageQuote {
+  if (quote.rowKey !== undefined || quote.ref === undefined) return quote
+  const rowKey = quote.ref === 0 ? 'task' : quote.role === 'user' ? `turn-seq-${quote.ref}:user` : `turn-seq-${quote.ref}`
+  return { ...quote, rowKey }
+}
+
 /** An assistant message item, as markdown. */
-export function AssistantMessage({ text, quoteRef, rowKey, onJump }: { text: string; quoteRef?: number; rowKey?: string; onJump?: (quote: MessageQuote) => void }) {
+export function AssistantMessage({ text, quoteSource }: { text: string; quoteSource?: QuoteSource }) {
   return (
     <div data-slot="assistant-message" className={cn('group min-w-0 leading-[1.65]', THREAD_PROSE_MEASURE)}>
       {text.trim() !== '' ? (
         <div className="mb-1 flex justify-end"><CopyMessageButton text={text} /></div>
       ) : null}
-      <div data-quote-body data-quote-role="assistant" {...(quoteRef === undefined ? {} : { 'data-quote-ref': String(quoteRef) })} {...(rowKey === undefined ? {} : { 'data-row-key': rowKey })}>
-        <Markdown>{text}</Markdown>
-      </div>
+      <QuoteBody role="assistant" source={quoteSource}><Markdown>{text}</Markdown></QuoteBody>
     </div>
   )
 }

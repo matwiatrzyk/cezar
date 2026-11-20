@@ -43,7 +43,6 @@ import { useMessageQuotes } from './message-quotes-store'
 import type { QuoteCapture } from '@/components/quote-selection'
 import { TaskComposer, TaskDock } from './task-composer'
 import { WorkingIndicator } from './thread-items'
-import { revealQuotedTaskRow } from '@/components/thread-scroller'
 import { useContinueAction } from './follow-up-engine'
 import { useDeliverPrompt } from './deliver-prompt'
 import { AgentsDock } from './agents-dock'
@@ -67,6 +66,7 @@ import {
   buildTranscriptRows,
   mainTranscriptSections,
   placeArtifactRows,
+  useQuoteJump,
   type TranscriptMessageActions,
 } from './session-transcript'
 import {
@@ -373,6 +373,7 @@ export function ThreadView({
   })
   // "Your messages" (spec 2026-11-17-my-message-navigation): the jump pill grows into ▲ · 💬 · ▼.
   const myMessages = useThreadMyMessages({ runId: run.id, sections, rowKeys: rows.map(({ key }) => key), history, scroll })
+  const onJumpToQuote = useQuoteJump({ rows, history, scroll })
   // The iOS keyboard lifts the dock via `--kb`; once it settles, a pinned reader re-pins
   // (research §7: re-run scrollToEnd after the viewport settles).
   useKeyboardInsetVar(scroll.restickIfStuck)
@@ -427,7 +428,7 @@ export function ThreadView({
           renderMode={mode}
           rowModels={rows}
           onQuote={onQuote}
-          onJump={(quote) => { revealQuotedTaskRow(quote, scroll.revealRow) }}
+          onJump={onJumpToQuote}
         />
 
         {thread.turns.length === 0 ? (
