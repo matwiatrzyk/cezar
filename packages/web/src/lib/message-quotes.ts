@@ -1,4 +1,4 @@
-import { formatDiffComments, parseReviewMessage, type DiffComment, type ReviewItem } from '@/routes/task-thread/diff-comments'
+import { formatDiffComments, MESSAGE_TEXT_MAX, parseReviewMessage, type DiffComment, type ReviewItem } from '@/routes/task-thread/diff-comments'
 
 /** Maximum rendered text retained for one quote. */
 export const QUOTE_MAX = 2_000
@@ -24,7 +24,8 @@ function trimBlankEdges(text: string): string {
 
 export function capQuoteExcerpt(text: string): string {
   const trimmed = trimBlankEdges(text)
-  return trimmed.length <= QUOTE_MAX ? trimmed : `${trimmed.slice(0, QUOTE_MAX)}…`
+  // The ellipsis counts: a capped excerpt is exactly QUOTE_MAX long.
+  return trimmed.length <= QUOTE_MAX ? trimmed : `${trimmed.slice(0, QUOTE_MAX - 1)}…`
 }
 
 function fence(excerpt: string): string {
@@ -140,6 +141,26 @@ export function withMessageQuotesAndReview(
   const quoted = withMessageQuotes(text, quotes)
   const review = formatDiffComments(comments)
   return review === '' ? quoted : quoted.trim() === '' ? review : `${quoted}\n\n${review}`
+}
+
+function count(n: number, one: string): string {
+  return n === 1 ? `the ${one}` : `the ${n} ${one}s`
+}
+
+/** The send with both blocks attached, refused HERE when it would exceed the server's cap — the
+ *  error names what is attached. Throws, so the host keeps the text, the quotes and the comments. */
+export function messageWithQuotesAndReview(
+  text: string,
+  quotes: readonly MessageQuote[],
+  comments: readonly DiffComment[],
+  prefix = '',
+): string {
+  const message = `${prefix}${withMessageQuotesAndReview(text, quotes, comments)}`
+  if (message.length <= MESSAGE_TEXT_MAX) return message
+  const kinds = [quotes.length ? count(quotes.length, 'quote') : '', comments.length ? count(comments.length, 'diff comment') : ''].filter(Boolean)
+  const attached = kinds.length ? kinds.join(' and ') : 'its attachments'
+  const remove = quotes.length && comments.length ? 'some quotes or comments' : quotes.length ? 'some quotes' : 'some comments'
+  throw new Error(`Too long with ${attached} attached — shorten the message or remove ${remove}.`)
 }
 
 /** Parses both blocks in either direction, returning the typed lead and both item lists. */

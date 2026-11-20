@@ -1,0 +1,95 @@
+import { QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { createQueryClient } from '@/api/query-client'
+import type { MessageQuote } from '@/lib/message-quotes'
+
+import { useMessageQuotes } from './message-quotes-store'
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+const Q1: MessageQuote = { id: 'q1', ref: 1, role: 'assistant', excerpt: 'first', code: false, body: 'one' }
+const Q2: MessageQuote = { id: 'q2', ref: 2, role: 'assistant', excerpt: 'second', code: false, body: 'two' }
+const capture = (excerpt: string) => ({ ref: 5, role: 'assistant' as const, excerpt, code: false })
+
+/** A server that keeps what it is sent — two windows of one cockpit talk to the same one. */
+function statefulServer(initial: MessageQuote[]) {
+  let stored = initial.length ? JSON.stringify(initial) : ''
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
+      if ((init.method ?? 'GET') === 'PUT') {
+        stored = (JSON.parse(String(init.body)) as { text: string }).text
+        return json({ text: stored, images: [], updatedAt: '2026-11-20T00:00:00.000Z' })
+      }
+      if (String(input) === '/api/v1/runs/r1/drafts') {
+        return json({ surfaces: stored === '' ? {} : { 'message-quotes': { text: stored, images: [], updatedAt: '2026-11-20T00:00:00.000Z' } } })
+      }
+      return json({})
+    }),
+  )
+  return { stored: () => (stored === '' ? [] : (JSON.parse(stored) as MessageQuote[])) }
+}
+
+function openWindow() {
+  const client = createQueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  return renderHook(() => useMessageQuotes('r1'), { wrapper })
+}
+
+describe('message quote drafts', () => {
+  it("merges across windows: one window's save keeps the other's quotes", async () => {
+    const server = statefulServer([])
+    const a = openWindow()
+    const b = openWindow()
+    await waitFor(() => expect(a.result.current.ready && b.result.current.ready).toBe(true))
+
+    act(() => void a.result.current.add(capture('from A')))
+    await waitFor(() => expect(server.stored()).toHaveLength(1))
+    // B was seeded with the empty list before A wrote anything.
+    act(() => void b.result.current.add(capture('from B')))
+    await waitFor(() => expect(server.stored().map((q) => q.excerpt).sort()).toEqual(['from A', 'from B']))
+    await waitFor(() => expect(b.result.current.quotes).toHaveLength(2))
+  })
+
+  it('a failed send keeps every quote', async () => {
+    const server = statefulServer([Q1, Q2])
+    const view = openWindow()
+    await waitFor(() => expect(view.result.current.quotes).toHaveLength(2))
+
+    await act(async () => {
+      await view.result.current.submit(() => Promise.reject(new Error('no'))).catch(() => {})
+    })
+    expect(view.result.current.quotes.map((q) => q.id)).toEqual(['q1', 'q2'])
+    expect(server.stored().map((q) => q.id)).toEqual(['q1', 'q2'])
+  })
+
+  it('keeps a quote added, or a note edited, while the send was in flight', async () => {
+    const server = statefulServer([Q1, Q2])
+    const view = openWindow()
+    await waitFor(() => expect(view.result.current.quotes).toHaveLength(2))
+
+    let land: (value: string) => void = () => {}
+    let sending!: Promise<string>
+    act(() => {
+      sending = view.result.current.submit(() => new Promise<string>((resolve) => (land = resolve)))
+    })
+    act(() => {
+      view.result.current.add(capture('added meanwhile'))
+      view.result.current.update({ ...Q2, body: 'two, edited after it went' })
+    })
+    await act(async () => {
+      land('delivered')
+      await sending
+    })
+    // q1 went as it was sent; q2 changed after it was captured; the new one was never sent.
+    expect(view.result.current.quotes.map((q) => q.excerpt)).toEqual(['second', 'added meanwhile'])
+    await waitFor(() => expect(server.stored().map((q) => q.excerpt)).toEqual(['second', 'added meanwhile']))
+  })
+})

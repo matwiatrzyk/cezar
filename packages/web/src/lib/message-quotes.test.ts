@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   capQuoteExcerpt,
+  messageWithQuotesAndReview,
   formatMessageQuotes,
   parseQuotesMessage,
   QUOTE_MAX,
@@ -41,7 +42,7 @@ describe('message quotes', () => {
   })
 
   it('caps and dedupes at the composition boundary', () => {
-    expect(capQuoteExcerpt('x'.repeat(10_000))).toHaveLength(QUOTE_MAX + 1)
+    expect(capQuoteExcerpt('x'.repeat(10_000))).toHaveLength(QUOTE_MAX)
     const duplicate = { ...prose, id: 'b' }
     // The formatter is deliberately lossless for callers that already own a list; dedupe is a
     // store concern, but the cap is always enforced in the core formatter.
@@ -53,5 +54,15 @@ describe('message quotes', () => {
   it('composes quotes before diff comments and parses either tail', () => {
     const combined = withMessageQuotesAndReview('please fix', [prose], [{ id: 'd', path: 'a.ts', side: 'new', line: 1, excerpt: 'x', body: 'do it' }])
     expect(combined.indexOf('Quoted from the conversation:')).toBeLessThan(combined.indexOf('Review comments on the diff:'))
+  })
+
+  it('refuses an over-long message naming both kinds attached', () => {
+    const comment = { id: 'd', path: 'a.ts', side: 'new' as const, line: 1, excerpt: 'x', body: 'do it' }
+    const long = 'x'.repeat(100_000)
+    expect(() => messageWithQuotesAndReview(long, [prose, { ...prose, id: 'p2', ref: 9 }], [comment])).toThrow(
+      'Too long with the 2 quotes and the diff comment attached — shorten the message or remove some quotes or comments.',
+    )
+    expect(() => messageWithQuotesAndReview(long, [prose], [])).toThrow(/the quote attached .* remove some quotes\./)
+    expect(messageWithQuotesAndReview('hi', [], [comment], 'Review feedback:\n')).toMatch(/^Review feedback:\nhi\n\nReview comments/)
   })
 })
