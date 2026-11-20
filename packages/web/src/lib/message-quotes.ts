@@ -38,8 +38,14 @@ function indent(text: string): string {
   return text.split('\n').map((line) => `  ${line}`).join('\n')
 }
 
-function labelFor(quote: Pick<MessageQuote, 'role' | 'ref'>): string {
-  if (quote.ref === 0) return 'the task description'
+/** `taskDescription`: ref 0 of a user quote is the task's prompt. Off in the manager chat, whose
+ *  first message is seq 0. */
+export interface QuoteFormatOptions {
+  taskDescription?: boolean
+}
+
+function labelFor(quote: Pick<MessageQuote, 'role' | 'ref'>, taskDescription: boolean): string {
+  if (taskDescription && quote.role === 'user' && quote.ref === 0) return 'the task description'
   if (quote.ref === undefined) return quote.role === 'assistant' ? 'your message' : 'my earlier message'
   return quote.role === 'assistant' ? `your message #${quote.ref}` : `my earlier message #${quote.ref}`
 }
@@ -50,7 +56,7 @@ export function normalizeMessageQuotes(quotes: readonly MessageQuote[]): Message
   const out: MessageQuote[] = []
   for (const quote of quotes) {
     const excerpt = capQuoteExcerpt(quote.excerpt)
-    const key = `${quote.ref ?? ''}\u0000${excerpt}`
+    const key = `${quote.role}\u0000${quote.ref ?? ''}\u0000${excerpt}`
     if (seen.has(key)) continue
     seen.add(key)
     out.push({ ...quote, excerpt })
@@ -60,18 +66,18 @@ export function normalizeMessageQuotes(quotes: readonly MessageQuote[]): Message
 }
 
 /** Formats the stable, plain-Markdown block attached to a sent message. */
-export function formatMessageQuotes(quotes: readonly MessageQuote[]): string {
+export function formatMessageQuotes(quotes: readonly MessageQuote[], { taskDescription = true }: QuoteFormatOptions = {}): string {
   if (quotes.length === 0) return ''
   const blocks = normalizeMessageQuotes(quotes).map((quote) => {
     const excerpt = quote.code ? fence(quote.excerpt) : quote.excerpt.split('\n').map((line) => `> ${line}`).join('\n')
     const note = quote.body.trim()
-    return `- From ${labelFor(quote)}:\n\n${indent(excerpt)}${note === '' ? '' : `\n\n${indent(note)}`}`
+    return `- From ${labelFor(quote, taskDescription)}:\n\n${indent(excerpt)}${note === '' ? '' : `\n\n${indent(note)}`}`
   })
   return `${QUOTES_HEADING}\n\n${blocks.join('\n\n')}`
 }
 
 function headerLabel(text: string): { role: 'assistant' | 'user'; ref?: number } | undefined {
-  if (text === 'the task description') return { role: 'assistant', ref: 0 }
+  if (text === 'the task description') return { role: 'user', ref: 0 }
   let match = /^your message(?: #(\d+))?$/.exec(text)
   if (match) return { role: 'assistant', ...(match[1] ? { ref: Number(match[1]) } : {}) }
   match = /^my earlier message(?: #(\d+))?$/.exec(text)
@@ -127,8 +133,8 @@ export function parseMessageQuotes(text: string): MessageQuote[] {
 }
 
 /** Adds quotes after typed text, retaining slash-command semantics. */
-export function withMessageQuotes(text: string, quotes: readonly MessageQuote[]): string {
-  const block = formatMessageQuotes(quotes)
+export function withMessageQuotes(text: string, quotes: readonly MessageQuote[], options?: QuoteFormatOptions): string {
+  const block = formatMessageQuotes(quotes, options)
   return block === '' ? text : text.trim() === '' ? block : `${text}\n\n${block}`
 }
 

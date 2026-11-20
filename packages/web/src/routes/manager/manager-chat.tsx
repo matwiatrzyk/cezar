@@ -678,7 +678,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     }
     // A command goes without quotes, and they stay as chips (spec 2026-11-20, § 4).
     const carried = command === null ? quotes : []
-    const sent = await sendManagerMessage(id, carried.length > 0 ? withMessageQuotes(text, carried) : command?.prompt ?? text, attachments)
+    const sent = await sendManagerMessage(id, carried.length > 0 ? withMessageQuotes(text, carried, { taskDescription: false }) : command?.prompt ?? text, attachments)
     if (carried.length > 0) {
       // Only what was sent: a quote added while the send was in flight stays.
       const sentIds = new Set(carried.map((quote) => quote.id))

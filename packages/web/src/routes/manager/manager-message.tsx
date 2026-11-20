@@ -510,7 +510,7 @@ function ResumeHint({ managerId, at }: { managerId: string; at: string }) {
   )
 }
 
-const canJumpToManagerMessage = (quote: MessageQuote) => quote.ref !== undefined && quote.ref > 0
+const canJumpToManagerMessage = (quote: MessageQuote) => quote.ref !== undefined && quote.ref >= 0
 
 /** A sent message's quotes render as cards after its plain-text lead (spec 2026-11-20, § 5). */
 function UserMessageText({ message, onJump }: { message: Extract<ManagerMessage, { kind: 'user' }>; onJump?: ((quote: MessageQuote) => void) | undefined }) {

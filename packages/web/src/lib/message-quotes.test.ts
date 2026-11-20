@@ -20,7 +20,8 @@ const code: MessageQuote = {
 
 describe('message quotes', () => {
   it('formats and parses prose, code, notes and the task description', () => {
-    const task: MessageQuote = { ...prose, id: 'task', ref: 0, role: 'assistant', body: '' }
+    // The task row is the user's prompt, so the label round-trips to a user quote (jump target 'task').
+    const task: MessageQuote = { ...prose, id: 'task', ref: 0, role: 'user', body: '' }
     const text = formatMessageQuotes([prose, code, task])
     expect(text).toContain('- From your message #412:')
     expect(text).toContain('- From my earlier message #398:')
@@ -34,6 +35,18 @@ describe('message quotes', () => {
         { ...task, id: 'quote-3' },
       ],
     })
+  })
+
+  it('labels a manager chat seq 0 as a message, not the task description', () => {
+    const first: MessageQuote = { ...prose, id: 'm0', ref: 0, role: 'user', body: '' }
+    const text = withMessageQuotes('', [first, { ...prose, ref: 0 }], { taskDescription: false })
+    expect(text).toContain('- From my earlier message #0:')
+    expect(text).toContain('- From your message #0:')
+    expect(text).not.toContain('the task description')
+    expect(parseQuotesMessage(text)?.items.map(({ role, ref }) => ({ role, ref }))).toEqual([
+      { role: 'user', ref: 0 },
+      { role: 'assistant', ref: 0 },
+    ])
   })
 
   it('keeps unknown blocks as ordinary text and does not misread an embedded heading', () => {
