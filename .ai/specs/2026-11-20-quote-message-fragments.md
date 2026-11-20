@@ -1,8 +1,8 @@
 # Quote a fragment of a message and ask about it (task thread + manager chat)
 
-Status: **design, revision 2: open questions decided, ready for implementation** (phase 1). No issue yet. Prior art checked on
-2026-11-20: no issue, PR, discussion, spec or branch covers it. The closest are #1283 (comments on
-diff lines, shipped) and #1194 (copy a whole message, shipped).
+Status: **design, revision 3: checked against the code, ready for implementation**. No issue yet.
+Prior art checked on 2026-11-20: no issue, PR, discussion, spec or branch covers it. The closest
+are #1283 (comments on diff lines, shipped) and #1194 (copy a whole message, shipped).
 
 ## Problem
 
@@ -17,54 +17,63 @@ is tedious. The agent also gets no hint of which message the text came from.
 - Select text in any message of the transcript and turn it into a **quote** in one action.
 - Several quotes per message, from different messages, each with an optional note. The same model
   as diff comments.
-- The agent receives every quote with its source (whose message, when) and the user's note.
+- The agent receives every quote with its source and the user's note.
 - The sent message renders the quotes as cards. A card jumps back to the quoted message.
 - Works with mouse, keyboard and touch, in the task thread and in the manager chat.
 
-Non-goals: inline comment threads anchored in the transcript, highlights that stay on the source
-message after sending, and quoting tool output or terminal panes (phase 2 at the earliest).
+Non-goals: inline comment threads anchored in the transcript, highlights on the source message,
+quoting tool output or terminal panes, and quoting inside sub-agent panels
+(`SessionTranscript` `mode: 'panel'`).
 
 ## Design
 
 ### 1. Selecting
 
-- A `selectionchange` listener scoped to the transcript (one per view, debounced to one frame)
-  watches for a non-collapsed selection that lies **entirely inside one message body**:
-  `[data-slot="assistant-message"]`, `[data-slot="user-bubble"]`, or the manager's message element.
-  A selection across two messages, or partly outside one, offers nothing. This is the same rule
-  as a diff range, which never spans two files.
-- Excluded: code-block copy buttons, the bubble action row, tool rows, cards. Selecting inside a
-  fenced code block is allowed and keeps it as code (§ 3).
-- **Desktop**: a small floating toolbar sits 8 px above the selection's last client rect (below
-  it when it would leave the viewport), with two actions:
-  - **Quote**: adds the quote with an empty note and focuses the composer.
-  - **Ask about this**: adds the quote and opens its note editor at once (the diff-comment
-    popover pattern from `line-comments.tsx`).
-  It uses the existing popover primitives. It closes on Esc, a collapsed selection, scroll of the
-  source out of view, or a click elsewhere. Esc returns focus to the selection's message.
-- **Touch** (`no-hover:`): the native selection callout owns the space above the selection, so
-  the toolbar is placed **below** it. On phones it also docks in the composer toolbar as a "Quote
-  selection" chip while a valid selection exists. Both are 44 px targets.
+- One `selectionchange` listener per view (coalesced to one frame) watches for a non-collapsed
+  selection that lies **entirely inside one message body**. A selection across two messages, or
+  partly outside one, offers nothing. This is the same rule as a diff range, which never spans two
+  files.
+- The message body gets its own marker, `data-quote-body`, on the element that wraps only the
+  rendered text: inside `assistant-message` and `user-bubble` (`thread-items.tsx`), and inside
+  `manager-assistant` and `manager-user-bubble` (`manager-message.tsx`). The existing wrappers
+  also hold the copy button, attachments, ask cards and session cards, which must not be quotable.
+  Selecting inside a fenced code block is allowed and keeps it as code (§ 3).
+- **The quote is captured on `selectionchange`, not on the click.** On touch, a tap on any button
+  collapses the selection before `click` fires. The listener keeps the last valid capture (source,
+  text, code flag), and the action reads that.
+- **Desktop**: a small floating toolbar with one action, **Quote**, sits 8 px above the
+  selection's last client rect (below it when it would leave the viewport). Its `pointerdown` is
+  `preventDefault`ed so the selection stays. It adds the quote and focuses the composer. The note
+  is added from the chip (§ 4). It closes on Esc, a collapsed selection, the source row leaving the
+  DOM, or a click elsewhere.
+- The toolbar follows the text: its position is recomputed on scroll of the transcript scroller
+  and on resize of its content. A reader pinned to the tail sees the transcript move under the
+  selection on every streamed delta (`thread-scroller.tsx`).
+- **Touch**: the native selection callout owns the space above the selection, so the toolbar
+  goes **below** it. On phones a "Quote selection" chip also shows in the composer's `draftItems`
+  row while a capture exists. Both are 44 px targets. This is the one part that cannot be proven
+  in the dry-run e2e and needs a pass on a real iOS and Android device.
 - **Keyboard**: a selection made with Shift+arrows shows the same toolbar, and Tab from the
-  selection reaches its first button. No new shortcut: the existing ones
-  (`use-task-switch-shortcut.ts`, the composer's) stay as they are.
-- The existing "click does nothing while text is selected" guards
-  (`task-workspace.tsx` reference opener, `line-comments.tsx`) already stop a selection from
-  triggering row clicks. The toolbar must not break them.
+  selection reaches its button. No new shortcut.
+- The existing "click does nothing while text is selected" guards (`task-workspace.tsx`,
+  `line-comments.tsx`) stay as they are.
 
 ### 2. What a quote holds
 
 ```ts
 interface MessageQuote {
   id: string
-  /** Where it came from: the thread row key (`turn-seq-<n>:assistant`, `task`, …) or the
-   *  manager message id. Used for the jump back only. */
-  source: { kind: 'run-row' | 'manager-message'; key: string }
-  role: 'assistant' | 'user' | 'manager'
-  /** ISO timestamp of the quoted message, when known. */
+  /** Task: the seq of the turn the message is in (`turn-seq-<n>` → n), 0 for the task
+   *  description. Manager: the message's own `seq`. This is the `#n` the agent's text carries. */
+  ref: number
+  /** Task only, while it is a draft: the row's `data-row-key`, for an exact jump from the chip. */
+  rowKey?: string
+  role: 'assistant' | 'user'
+  /** ISO timestamp of the quoted message, when known (user rows and manager messages have one;
+   *  an assistant row of a task does not). */
   ts?: string
-  /** The selected text as the user saw it (`Selection.toString()` of the rendered message),
-   *  blank edges trimmed with `trimBlankEdges`, capped at QUOTE_MAX. */
+  /** The selected text as rendered (`Selection.toString()`), blank edges trimmed with
+   *  `trimBlankEdges`, capped at QUOTE_MAX. */
   excerpt: string
   /** True when the selection lay inside one <pre><code>: the excerpt is then fenced, not quoted. */
   code: boolean
@@ -73,141 +82,165 @@ interface MessageQuote {
 ```
 
 - **Rendered text, not Markdown source.** The user selects what they see, and mapping a DOM range
-  back to Markdown source offsets is fragile (streaming, Mermaid, tables). Rendered text is
-  what the user meant. The agent can still read the full message from its own context. Rejected:
-  `data-source-offset` attributes on every Markdown node (every renderer would need them, and a
-  streaming re-render would break them).
-- `QUOTE_MAX = 2000` characters per quote and `QUOTES_MAX = 12` per message. The same reasons as
-  `RANGE_EXCERPT_MAX` / `DESIGN_PICKS_MAX`: every quote lives in one draft entry capped at
+  back to Markdown source offsets is fragile (streaming, Mermaid, tables). The agent still has the
+  full message in its own context. Rejected: source offsets on every Markdown node.
+- `QUOTE_MAX = 2000` characters per quote and `QUOTES_MAX = 12` per message, for the reason
+  `RANGE_EXCERPT_MAX` and `DESIGN_PICKS_MAX` exist: every quote lives in one draft entry capped at
   `DRAFT_TEXT_MAX`, and a rejected write is silent. A longer selection is cut with `…`, and the
   toolbar says "Quote (first 2000 characters)".
-- Quoting the same range twice adds nothing: the duplicate test is same source + same excerpt.
+- The same `ref` and excerpt twice adds nothing.
+- A quote from a turn with no source seq (`turn-fallback-<n>`, old recordings) has no stable
+  `ref`. It is still quotable and is sent without the `#n`. Its card has no jump.
 
 ### 3. What the agent receives
 
 `withMessageQuotes(text, quotes)`, a sibling of `withDiffComments`. The typed text leads, so
-`/skill` expansion and `commentsRideWith` keep working, and the block follows:
+`/skill` expansion keeps working, and the block follows:
 
 ````md
 Quoted from the conversation:
 
-- From your message (14:02):
+- From your message #412:
 
   > The migration keeps the old column until the backfill finishes.
 
   Why keep it? Can't we drop it in the same migration?
 
-- From my earlier message (13:40):
+- From my earlier message #398:
 
   ```
   npm run db:migrate -- --dry
   ```
 ````
 
-- In a **task**, the source label is written from the agent's side: `your message` (assistant),
-  `my earlier message` (user), `the task description` (row `task`). In the **manager chat**:
-  `your message` (manager), `my earlier message` (user).
+- The label is written from the agent's side: `your message`, `my earlier message`, and
+  `the task description` (task row, no number).
+- **`#n` is the locator, and it has to be in the text.** A sent message is only its text
+  (`POST /runs/:id/messages`, the manager's send), so a card can find its source only through
+  what the text carries. Diff comments do the same with path and line. The row key itself is not
+  usable: it ends in the backend's item id, about 60 characters (`msg_0527…`). A time is not
+  written: the agent has no clock for its own messages, and an assistant row has no timestamp.
 - A prose excerpt is a `>` blockquote, with every line prefixed. A code excerpt uses the
   backtick-safe `fence()` already in `diff-comments.ts`. The note is its own paragraph, never part
-  of the quote. This is the same lazy-continuation trap #1283 fixed for diff comments.
-- `QUOTES_HEADING = 'Quoted from the conversation:'` is the parse anchor. `parseQuotesMessage`
-  reads the block back so the transcript renders cards, and anything it does not recognise renders
-  as plain Markdown, as `parseReviewMessage` does today.
-- **Together with diff comments**, one send carries both blocks: typed text, then the quotes, then
-  the review. Each block is parsed on its own. `messageWithReview`'s 100 000-character guard
-  covers the combined message, and its error names both kinds ("…with 2 quotes and 3 diff
-  comments attached…").
+  of the quote. This is the lazy-continuation trap #1283 fixed.
+- `QUOTES_HEADING = 'Quoted from the conversation:'` is the parse anchor. Anything
+  `parseQuotesMessage` does not recognise renders as the plain text it always was, as
+  `parseReviewMessage` does today.
+- **Together with diff comments**: typed text, then the quotes, then the review. The parsers
+  compose in that order: `parseReviewMessage` takes the tail and returns the rest as `lead`, and
+  `parseQuotesMessage` reads the lead. Every excerpt and note line is indented, so neither heading
+  can appear at the start of a line inside the other block.
+- The 100 000-character guard (`messageWithReview`) covers the combined message, and its error
+  names both kinds.
 - A backend slash command (`/compact`, …) keeps its quotes exactly as it keeps diff comments
-  (`commentsRideWith`): they stay in the tray and are not sent as its arguments.
+  (`commentsRideWith`): they stay as chips and are not sent as its arguments.
 
-### 4. Composer tray and persistence
+### 4. Chips, sending and persistence
 
-- The quotes appear as chips in the composer, in the slot `DiffCommentChips` already uses,
-  before the diff comments. A chip shows a role icon, the first ~60 characters, and a note marker.
-  Clicking it opens the note editor (edit/remove). The ↗ button jumps to the source (§ 5).
-- **Task**: a new draft surface, `message-quotes`. It is a JSON list exactly like `diff-comments`
-  and `design-picks`: three-way merged across windows, cleared only by a successful send, kept by
-  a failed one. Contract change: add `message-quotes` to `DRAFT_SURFACE_RE` in
-  `packages/contract/src/drafts.ts`, plus a parity test and a `BACKWARD_COMPATIBILITY.md` note
-  (additive: an older cockpit ignores an unknown surface it never lists). `DRAFT_MAX_SURFACES` (16)
-  still has room.
-- **Manager chat**: drafts there are in-memory per session (`manager-chat.tsx` `drafts` map). The
-  quotes follow the same rule: a per-manager in-memory list that survives switching chats and is
-  lost on reload, exactly like the typed text beside it. Moving manager drafts to the server is a
-  separate change.
-- **Manager commands**: `parseManagerCommand` matches only a message that is nothing but `/name`.
-  Appending quotes would quietly turn `/new` into a plain chat message. So a message that parses
-  as a manager command is sent without quotes, and they stay in the tray. This is the manager's
-  counterpart of `commentsRideWith`.
-- A new hook `useMessageQuotes(scope)` reuses the `useDiffComments` store machinery. Extract the
-  generic part (`serialize`, `mergeComments`, the per-run chain) into
-  `composer/json-list-draft.ts` instead of copying it a third time (diff comments and design notes
-  are the first two).
+- The quotes are chips in the composer's existing `draftItems` slot, before the diff comments. A
+  chip shows a role icon, the first ~60 characters, and a note marker. Clicking it opens a popover
+  with the excerpt and the note field. ✕ removes it. This differs from a diff-comment chip, which
+  links to the Changes tab: a quote has no place of its own to be edited in.
+- **Task: two send paths carry diff comments today, and both carry quotes.** The composer
+  (`task-composer.tsx`) and the review panel's Send back (`review-panel.tsx`). Both become
+  `quotes.submit((q) => diffComments.submit((c) => deliver(…)))`, so a failed send keeps both
+  lists and a successful one drops exactly what it carried.
+- **Task persistence**: a new draft surface, `message-quotes`, a JSON list like `diff-comments`:
+  three-way merged across windows, cleared only by a successful send. Contract change: add it to
+  `DRAFT_SURFACE_RE` (`packages/contract/src/drafts.ts`), with the parity test and a
+  `BACKWARD_COMPATIBILITY.md` note. `DRAFT_MAX_SURFACES` (16) has room.
+- **The store is the diff-comments store, made generic.** `useDiffComments` (seed once, per-run
+  write chain, three-way `mergeComments`, `submit`) is typed over the item and the surface, and
+  both lists use it. Its behaviour is pinned by `diff-comments-store.test.tsx`, which must stay
+  green unchanged. `design-notes.ts` has its own simpler store and is left alone.
+- **Manager chat**: the same chips through the same `draftItems` slot, which `manager-chat.tsx`
+  does not use yet. Drafts there are in-memory per session (the `drafts` map), and the quotes
+  follow that rule: they survive switching chats and are lost on reload, like the typed text.
+- **Manager commands**: `parseManagerCommand` matches only a message that is nothing but
+  `/name`, and `deliver` runs it before sending. A command is sent without quotes, and they stay
+  as chips.
 
 ### 5. In the transcript
 
-- A sent message whose text holds a quotes block renders the lead as Markdown, then a
-  `QuoteCardsBlock`. A card shows the role label, the time, the excerpt (blockquote or code), and
-  the note. Its header is a button: **Jump to message**.
-- The jump reuses the my-messages reveal (`use-my-messages-nav.ts`: `ensureLoaded`,
-  `elementFor`, the #2218 ring and wash). Assistant rows need a row-key → element lookup like
-  `userRowKey`. Phase 1 adds `assistantRowKey(seq)` and `data-row-key` on assistant message
-  elements. The manager chat already has both halves: `data-message-id` on
-  `manager-assistant`/`manager-user` and the reveal in `use-manager-my-messages.ts`. Only plain
-  reply text is quotable there. Ask cards, task reports, command rows and approvals are excluded. If the source is no longer loadable (compacted, deleted), a toast says "That message
-  is no longer in this transcript", and nothing scrolls.
-- The source message itself gets no permanent highlight. Highlights would have to survive
-  re-renders and virtualisation for little value. After a jump, the quoted text is matched in the
-  revealed message (a TreeWalker text search, first match; not `window.find`) and briefly marked
-  with the same violet wash. With no match, only the message ring shows.
+- A sent message whose text holds a quotes block renders its lead, then a `QuoteCardsBlock`: the
+  label, the excerpt (blockquote or code) and the note. The header is a **Jump to message** button
+  when the item has a `#n`.
+- Task: `UserText` in `thread-items.tsx` gains the second parser. Manager: `manager-user-bubble`
+  is a plain `whitespace-pre-wrap` paragraph today, not Markdown, so it gains the same branch and
+  the lead stays the plain text it is.
+- **The jump, task.** Rows already carry `data-row-key` (`${section.id}:${block.id}`), and
+  `revealRow(key, inset)` in `thread-scroller.tsx` scrolls to any row, virtualized or flat. No new
+  key scheme is needed. The source row of a selection is `closest('[data-row-key]')`. From a card:
+  page back until a row key starts with `turn-seq-<n>:` (the `reveal` loop in
+  `use-thread-my-messages.ts`), then among that turn's rows pick the message whose text holds the
+  excerpt's first line, else the turn's first row. The search runs on the row models, so a row
+  outside virtua's window is found too.
+- **The jump, manager.** Find the loaded message with that `seq`, else `fetchNextPage` until it
+  is loaded (the loop in `use-manager-my-messages.ts`), then reveal `[data-message-id]`.
+- The landing is marked with the #2218 ring on the message. The quoted words are not highlighted.
+- A source that cannot be loaded: a toast, "That message is no longer in this transcript", and
+  nothing scrolls.
+
+## Checked against the code (2026-11-20)
+
+| Assumption | Finding |
+| --- | --- |
+| Assistant rows have a stable key | Yes: every row has `data-row-key`, and `revealRow` takes any key. A message nested in a tool card, streak or context group resolves to the outer row. |
+| Long transcripts | Flat up to 300 rows, virtua above (`VIRTUALIZE_THRESHOLD`). A selected row scrolled out of the window unmounts and the selection collapses. The capture is already taken, so only the toolbar closes. |
+| Selection while the agent streams | `Markdown` is memoized per message and Streamdown per block, so a finished message does not re-render. A selection inside the block still being written can be lost. Accepted. |
+| Manager chat | Not virtualized. Messages have `id` (a UUID) and a short `seq`. The user bubble is plain text, so cards need a new branch. |
+| Server reads the message text | No. `Review comments on the diff:` is known only to the cockpit, and the same holds for the new heading. |
+| "Your messages" list (#2218) | Its preview is the first 240 characters, so a quote-only message previews as the heading. A review-only message already does. Left as it is. |
 
 ## Edge cases
 
 | Case | Behaviour |
 | --- | --- |
 | Message still streaming | Quoting is allowed. The excerpt is what was selected at that moment. |
-| Selection includes a rendered Mermaid diagram or image | Only the text nodes count. If none remain, nothing is offered. |
+| Selection holds only a Mermaid diagram or image | No text, so nothing is offered. |
 | Quoted message is from an earlier session (Continue) | It is in the same run's NDJSON, and the jump pages back as usual. |
-| Run is closed and cannot be continued | The toolbar still offers Quote. The chip waits in the draft, like diff comments. |
-| Remote (hosted) cockpit | Same behaviour. It uses no new route and no new capability. |
-| Queued run (#472) | Quotes ride the queued message like diff comments. The fold at dequeue keeps them in the text. |
+| Run is closed and cannot be continued | Quote still works. The chip waits in the draft, like diff comments. |
+| Queued run (#472) | Quotes ride the queued message like diff comments. |
+| Remote (hosted) cockpit | Same behaviour: no new route and no new capability. |
 | `CEZ_DRY_RUN=1` | Fully exercisable: the mock agent produces assistant messages to quote. |
 
 ## Zero config / safety
 
 No setting and no env var. It adds one validated draft-surface name, and no new route, network
 call or process. The excerpt is the user's own rendered text going into the user's own message, so
-it is no new prompt-injection path beyond what copy-paste already allows.
+it opens no prompt-injection path that copy-paste does not already have.
 
-## Phases
+## Delivery
 
-1. **Phase 1, task thread AND manager chat** (owner, 2026-11-20). `message-quotes.ts` (types,
-   `formatMessageQuotes`, `parseQuotesMessage`, caps). The shared JSON-list draft helper. The
-   contract surface plus parity/BC updates. One selection toolbar (`components/quote-selection/`)
-   and one chips/cards pair, fed by a per-view adapter in the shape of the my-messages one
-   (`sourceOf(node)`, `ensureLoaded(key)`, `elementFor(key)`, a quotes store: draft-backed for a
-   task, in-memory for a manager). Combined send with diff comments (task only). Transcript cards
-   and the jump back in both views.
-2. Later, only if asked: quoting tool output, and server-side manager drafts.
+One feature, two PRs:
+
+1. **Quote and send**, task thread and manager chat: `message-quotes.ts` (types, format, parse,
+   caps), the generic list store, the contract surface, the selection toolbar
+   (`components/quote-selection/`), the chips, and both task send paths. Sent quotes already read
+   well as plain Markdown at this point.
+2. **Cards and the jump back**, both views.
+
+Later, only if asked: quoting tool output and sub-agent panels, and server-side manager drafts.
 
 ## Tests
 
-- Unit (vitest): format/parse round-trip (prose, code with ``` inside, multi-line, empty note,
-  note that opens with a fence), the combined block with diff comments and its length guard, caps
-  and dedupe, the selection-in-one-message rule (across two messages → nothing), the slash-command
-  ride rule, draft merge across two windows, and the unknown-block fallback to Markdown.
+- Unit (vitest): format/parse round-trip (prose, code with ``` inside, multi-line, empty note, a
+  note that opens with a fence, no `#n`), the combined block with diff comments in both parse
+  directions and its length guard, caps and dedupe, the one-message selection rule, capture
+  surviving a collapsed selection, the slash-command rule, Send back carrying quotes, a failed
+  send keeping both lists, draft merge across two windows, and the unknown-block fallback.
+- `diff-comments-store.test.tsx` passes unchanged after the store is made generic.
+- Manager: `/new` with quotes stays a command and keeps them, quotes survive a chat switch, and
+  ask cards and session cards offer no toolbar.
 - Contract: the `message-quotes` surface accepted, and `drafts-api.test.ts` extended.
-- Prove-red: the parser test against the old `parseReviewMessage`-only renderer (AGENTS.md
-  § "Prove the regression test fails without the fix").
-- Manager: `/new` with quotes attached stays a command and keeps the quotes. Quotes survive a chat
-  switch. Ask cards and task reports offer no toolbar.
 - e2e (`quote-fragments.e2e.ts`, dry run, task and manager): select text in an assistant message,
-  Ask about this, type a note, send, see the card, jump back. Phone viewport: the composer chip
+  Quote, add a note on the chip, send, see the card, jump back. Phone viewport: the composer chip
   path. Screenshots before/after on desktop and phone.
+- Manual: the selection toolbar on a real iOS and Android device.
 
 ## Decisions (owner, 2026-11-20)
 
 1. Toolbar placement: a floating toolbar at the selection, plus the composer "Quote selection"
    chip on touch.
 2. The user may quote their own messages too.
-3. The manager chat ships in phase 1, together with the task thread.
+3. The manager chat ships together with the task thread.
