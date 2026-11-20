@@ -1,6 +1,13 @@
 # Quote a fragment of a message and ask about it (task thread + manager chat)
 
-Status: **design, revision 3: checked against the code, ready for implementation**. No issue yet.
+Status: **implemented, in review** (revision 4). No issue yet. User docs:
+`docs/site/content/docs/03-features/tasks-and-sessions/quote-messages.mdx`.
+
+Decided differently in the implementation:
+
+- The toolbar has one action, **Quote**. There is no "Quote and ask" variant; the note is added from the chip.
+- After a jump the source message gets the #2218 ring only. The quoted words are not highlighted.
+- Quick replies and manager prompt buttons send without quotes; only the composer and Send back carry them.
 Prior art checked on 2026-11-20: no issue, PR, discussion, spec or branch covers it. The closest
 are #1283 (comments on diff lines, shipped) and #1194 (copy a whole message, shipped).
 
