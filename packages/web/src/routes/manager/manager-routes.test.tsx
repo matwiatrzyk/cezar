@@ -399,6 +399,35 @@ describe('/manager/:id', () => {
     await waitFor(() => expect(document.querySelector('[data-slot="quote-chips"]')).toBeNull())
   })
 
+  it('on touch, quotes a collapsed selection from the composer chip', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {} }))
+    seedChat()
+    renderAt('/manager/global')
+    await screen.findByText('Reply body')
+    const node = [...document.querySelectorAll('[data-quote-body]')]
+      .flatMap((body) => { const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT); const out: Node[] = []; while (walker.nextNode()) out.push(walker.currentNode); return out })
+      .find((candidate) => candidate.textContent?.includes('Reply'))!
+    const range = document.createRange()
+    range.setStart(node, 0)
+    range.setEnd(node, 'Reply'.length)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    const flush = () => act(async () => {
+      document.dispatchEvent(new Event('selectionchange'))
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
+    })
+    await flush()
+    // The tap on the chip collapses the native selection first; the capture must survive it.
+    window.getSelection()!.removeAllRanges()
+    await flush()
+    const chip = await screen.findByRole('button', { name: 'Quote selection' })
+    fireEvent.click(chip)
+    await waitFor(() => expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('Reply'))
+    expect(screen.queryByRole('button', { name: 'Quote selection' })).toBeNull()
+    expect(document.querySelector('[data-slot="quote-selection-toolbar"]')).toBeNull()
+    clearQuotes()
+  })
+
   it('keeps a quote added while the send was in flight', async () => {
     seedChat()
     let release!: () => void
@@ -501,7 +530,7 @@ describe('/manager/:id', () => {
       return before === '3' ? { messages: [userMessage(1, 'Original source')], hasMore: false } : { messages: server.messages, hasMore: true }
     }
     renderAt('/manager/global')
-    fireEvent.click(await screen.findByRole('button', { name: 'Jump to message' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Jump to message/ }))
     await waitFor(() => expect(calls.some((call) => call.path.includes('before=3'))).toBe(true))
     await waitFor(() => expect(screen.getAllByText('Original source').length).toBeGreaterThan(0))
   })

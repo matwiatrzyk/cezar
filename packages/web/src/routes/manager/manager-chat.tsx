@@ -51,7 +51,7 @@ import { trackManagerMessageSent, trackManagerQuestionAnswered, useManagerChatOp
 import { isNearBottom } from '@/routes/task-thread/thread-scroll'
 import { capQuoteExcerpt, normalizeMessageQuotes, QUOTES_MAX, withMessageQuotes, type MessageQuote } from '@/lib/message-quotes'
 import { MESSAGE_TEXT_MAX } from '@/routes/task-thread/diff-comments'
-import { QuoteChips, SelectionToolbar, useMessageSelection, type QuoteCapture } from '@/components/quote-selection'
+import { QuoteChips, QuoteSelectionChip, SelectionToolbar, useCoarsePointer, useMessageSelection, type QuoteCapture } from '@/components/quote-selection'
 import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useDismissStaleMerges, type DecideAction } from './manager-approval'
@@ -525,7 +525,14 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage()
   }, [fetchNextPage, hasNextPage, isFetchingNextPage])
   const scroll = useChatScroll(id, chat.messages, loadOlder)
-  const capture = useMessageSelection()
+  const selection = useMessageSelection()
+  // A quoted or dismissed capture stays the hook's until the next selection; hide it here (spec § 1).
+  const [quoteHandled, setQuoteHandled] = useState<QuoteCapture | null>(null)
+  const capture = selection !== quoteHandled ? selection : null
+  const captureRef = useRef(capture)
+  captureRef.current = capture
+  const dismissCapture = useCallback(() => setQuoteHandled(captureRef.current), [])
+  const coarsePointer = useCoarsePointer()
   const editQuotes = useCallback((change: (current: MessageQuote[]) => MessageQuote[]) => setQuotes((current) => {
     const result = change(current)
     quoteDrafts.set(id, result)
@@ -533,6 +540,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   }), [id])
   const addQuote = useCallback((selected: QuoteCapture) => {
     const { source: _source, ...rest } = selected
+    setQuoteHandled(selected)
     const excerpt = capQuoteExcerpt(rest.excerpt)
     // A duplicate is a no-op; a 13th would be dropped by normalizing, so say so instead.
     if (quotes.some((quote) => quote.role === rest.role && quote.ref === rest.ref && quote.excerpt === excerpt)) return
@@ -919,7 +927,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             ))}
           </div>
         ) : null}
-        {capture ? <SelectionToolbar capture={capture} onQuote={addQuote} showClose /> : null}
+        {capture ? <SelectionToolbar capture={capture} onQuote={addQuote} onDismiss={dismissCapture} showClose placement={coarsePointer ? 'below' : 'above'} /> : null}
         <Composer
           key={id}
           dictation={false}
@@ -930,7 +938,10 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             drafts.set(id, text)
           }}
           onSubmit={submit}
-          draftItems={quotes.length ? <QuoteChips quotes={quotes} onEdit={changeQuote} onRemove={removeQuote} /> : undefined}
+          draftItems={quotes.length || (coarsePointer && capture) ? <>
+            {coarsePointer && capture ? <QuoteSelectionChip capture={capture} onQuote={addQuote} /> : null}
+            {quotes.length ? <QuoteChips quotes={quotes} onEdit={changeQuote} onRemove={removeQuote} /> : null}
+          </> : undefined}
           allowEmptySubmit={quotes.length > 0}
           slashCommands={MANAGER_COMMANDS}
           placeholder={`Message ${manager.name}, or / for commands`}

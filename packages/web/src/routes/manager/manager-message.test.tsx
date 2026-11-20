@@ -67,7 +67,7 @@ describe('ManagerMessageRow', () => {
     const text = withMessageQuotes('Can you check this?', [{ id: 'q1', role: 'assistant', excerpt: 'The migration is safe.', code: false, body: '' }])
     renderMessage(userMessage(3, text))
     expect(screen.getByText('From assistant message')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Jump to message' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Jump to message/ })).toBeNull()
   })
 
   it('draws no empty bubble for a message that is only quotes', () => {
