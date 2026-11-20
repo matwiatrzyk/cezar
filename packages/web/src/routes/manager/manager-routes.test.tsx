@@ -11,6 +11,7 @@ import { runnerSchema } from '@open-mercato/cezar-api-client'
 
 import { AppShell } from '@/components/app-shell'
 import { ThemeProvider } from '@/components/theme-provider'
+import { resetToasts, Toaster } from '@/components/ui/toaster'
 
 import { ManagerChatRoute, forgetChatPlaces } from './manager-chat'
 import { actionMessage, assistantMessage, managerFixture, userMessage } from './manager-fixtures'
@@ -419,6 +420,76 @@ describe('/manager/:id', () => {
     expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('body')
     // Quote drafts live for the session, like typed drafts: leave none for the next case.
     fireEvent.click(screen.getByRole('button', { name: 'Remove quote' }))
+  })
+
+  /** Toasts render outside renderAt's tree; the store is global. */
+  function withToaster() {
+    resetToasts()
+    render(<Toaster />)
+    onTestFinished(() => resetToasts())
+  }
+  const clearQuotes = () => {
+    // One at a time: each removal re-renders the row.
+    let button: HTMLElement | undefined
+    while ((button = screen.queryAllByRole('button', { name: 'Remove quote' })[0])) fireEvent.click(button)
+  }
+
+  it('a quick prompt sends exactly its prompt and keeps the quotes', async () => {
+    seedChat({ quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }] })
+    renderAt('/manager/global')
+    await screen.findByText('Reply body')
+    await quote('Reply')
+    fireEvent.click(await screen.findByRole('button', { name: 'Standup' }))
+    await waitFor(() => expect(posted('/messages')).toHaveLength(1))
+    expect(posted('/messages')[0]!.body).toMatchObject({ text: 'Write my standup.' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('Reply')
+    clearQuotes()
+  })
+
+  it('says the quotes are kept when a / command is sent', async () => {
+    withToaster()
+    seedChat()
+    renderAt('/manager/global')
+    await screen.findByText('Reply body')
+    await quote('Reply')
+    send('/status')
+    expect(await screen.findByText('Quotes kept — /status is a command, so they go with your next message.')).not.toBeNull()
+    clearQuotes()
+  })
+
+  it('refuses a message too long with its quotes, sends nothing and keeps them', async () => {
+    withToaster()
+    seedChat()
+    renderAt('/manager/global')
+    await screen.findByText('Reply body')
+    await quote('Reply')
+    send('x'.repeat(99_990))
+    expect(await screen.findByText(/^Too long with the quote attached/)).not.toBeNull()
+    expect(posted('/messages')).toHaveLength(0)
+    expect(document.querySelector('[data-slot="quote-chips"]')?.textContent).toContain('Reply')
+    expect(composer().value).toHaveLength(99_990)
+    fireEvent.change(composer(), { target: { value: '' } })
+    clearQuotes()
+  })
+
+  it('says so instead of dropping a 13th quote, and ignores a duplicate', async () => {
+    withToaster()
+    const words = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliet', 'kilo', 'lima', 'mike']
+    server.managers = [managerFixture()]
+    server.messages = [userMessage(1), assistantMessage(2, { text: words.join(' ') })]
+    renderAt('/manager/global')
+    await screen.findByText(words.join(' '))
+    await quote('alpha')
+    await quote('alpha')
+    expect(screen.getAllByRole('button', { name: 'Remove quote' })).toHaveLength(1)
+    expect(screen.queryByText(/^Up to 12 quotes/)).toBeNull()
+    for (const word of words.slice(1, 12)) await quote(word)
+    expect(screen.getAllByRole('button', { name: 'Remove quote' })).toHaveLength(12)
+    await quote('mike')
+    expect(await screen.findByText('Up to 12 quotes per message — send these first.')).not.toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Remove quote' })).toHaveLength(12)
+    clearQuotes()
   })
 
   it('jumps to a quoted message while paging older transcript pages', async () => {
