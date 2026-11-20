@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { applyManagerEvent, managerKeys, type ManagerEventName } from '@/api/managers'
 import { __clearRememberedStatusesForTests, queryKeys, workspaceQueryKeys } from '@/api/queries'
+import { withMessageQuotes } from '@/lib/message-quotes'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 import { runnerSchema } from '@open-mercato/cezar-api-client'
 
@@ -357,6 +358,21 @@ describe('/manager/:id', () => {
     expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull()
     expect((screen.getByRole('button', { name: 'Attach files' }) as HTMLButtonElement).disabled).toBe(false)
     expect(composer().getAttribute('placeholder')).toBe('Message Global Manager, or / for commands')
+  })
+
+  it('jumps to a quoted message while paging older transcript pages', async () => {
+    const quoted = withMessageQuotes('Please inspect this.', [{ id: 'q1', ref: 1, role: 'user', excerpt: 'Original source', code: false, body: '' }])
+    server.messages = [userMessage(3, quoted), assistantMessage(4, { text: 'I will inspect it.' })]
+    server.hasMore = true
+    server.pages = (path) => {
+      const before = new URL(path, 'http://x').searchParams.get('before')
+      return before === '3' ? { messages: [userMessage(1, 'Original source')], hasMore: false } : { messages: server.messages, hasMore: true }
+    }
+    renderAt('/manager/global')
+    fireEvent.click(await screen.findByRole('button', { name: 'Jump to message' }))
+    await waitFor(() => expect(calls.some((call) => call.path.includes('before=3'))).toBe(true))
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Original source'))
+    expect((document.activeElement as HTMLElement).dataset.slot).toBe('manager-user-bubble')
   })
 
   it('puts the manager list in a rail beside the chat, with the open one marked', async () => {
