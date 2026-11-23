@@ -23,11 +23,15 @@ export function captureFromSelection(selection: Selection, root: ParentNode = do
   if (selection.isCollapsed || !selection.rangeCount) return null
   const range = selection.getRangeAt(0)
   const elementOf = (node: Node): Element | null => node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement
-  const body = elementOf(range.commonAncestorContainer)?.closest<HTMLElement>('[data-quote-body]')
+  const commonBody = elementOf(range.commonAncestorContainer)?.closest<HTMLElement>('[data-quote-body]')
+  const startBody = elementOf(range.startContainer)?.closest<HTMLElement>('[data-quote-body]')
+  const endBody = elementOf(range.endContainer)?.closest<HTMLElement>('[data-quote-body]')
+  const body = commonBody ?? startBody ?? endBody ?? (() => {
+    const intersecting = [...root.querySelectorAll<HTMLElement>('[data-quote-body]')].filter((candidate) => range.intersectsNode(candidate))
+    return intersecting.length === 1 ? intersecting[0] : undefined
+  })()
   if (!body || !body.isConnected || !root.contains(body)) return null
-  const startBody = elementOf(range.startContainer)?.closest('[data-quote-body]')
-  const endBody = elementOf(range.endContainer)?.closest('[data-quote-body]')
-  if (startBody !== body || endBody !== body) return null
+  if ((startBody && startBody !== body) || (endBody && endBody !== body)) return null
   // Session cards, ask cards and the like sit inside a body but are never quotable.
   if (elementOf(range.commonAncestorContainer)?.closest('[data-quote-excluded]')) return null
   for (const excluded of body.querySelectorAll('[data-quote-excluded]')) {

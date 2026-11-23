@@ -55,6 +55,40 @@ describe('captureFromSelection', () => {
     expect(captureFromSelection(window.getSelection()!)).toMatchObject({ excerpt: 'prose', role: 'assistant', ref: 4, ts: '2026-11-20T10:00:00Z', code: false })
   })
 
+  it('captures a whole paragraph when the selection spans its inline markdown nodes', () => {
+    render(
+      <div data-quote-body data-quote-role="assistant" data-quote-ref="4">
+        <p data-testid="paragraph">To nie jest osobne zadanie. <code>Build &amp; switch</code> albo lokalnie.</p>
+      </div>,
+    )
+    const paragraph = screen.getByTestId('paragraph')
+    const range = document.createRange()
+    range.selectNodeContents(paragraph)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+
+    expect(captureFromSelection(window.getSelection()!)).toMatchObject({
+      excerpt: 'To nie jest osobne zadanie. Build & switch albo lokalnie.',
+      role: 'assistant',
+      ref: 4,
+    })
+  })
+
+  it('captures a whole quote body when range boundaries are in its parent', () => {
+    const { container } = render(
+      <div data-testid="selection-host">
+        <p data-quote-body data-quote-role="assistant" data-quote-ref="4">A whole paragraph.</p>
+      </div>,
+    )
+    const quoteBody = container.querySelector('[data-quote-body]')!
+    const range = document.createRange()
+    range.selectNode(quoteBody)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+
+    expect(captureFromSelection(window.getSelection()!)).toMatchObject({ excerpt: 'A whole paragraph.', role: 'assistant', ref: 4 })
+  })
+
   it('offers nothing for a selection inside, or across, an excluded element', () => {
     body()
     select(screen.getByTestId('card').firstChild!, 0, 7)
