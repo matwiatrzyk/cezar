@@ -61,7 +61,8 @@ describe('QuoteChips', () => {
     await waitFor(() => expect(document.querySelector('[data-slot="tooltip-content"]')).not.toBeNull())
     const tooltip = document.querySelector('[data-slot="tooltip-content"]') as HTMLElement
     expect(tooltip.className).toContain('max-h-[min(18rem,calc(100dvh-2rem))]')
-    expect(tooltip.className).toContain('overflow-y-auto')
+    expect(tooltip.className).toContain('overflow-hidden')
+    expect(tooltip.className).not.toContain('overflow-y-auto')
     vi.unstubAllGlobals()
   })
 

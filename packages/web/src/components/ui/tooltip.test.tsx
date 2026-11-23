@@ -25,6 +25,8 @@ describe('Tooltip', () => {
     expect(el.className).toContain('bg-contrast')
     expect(el.className).toContain('w-max')
     expect(el.className).not.toContain('w-fit')
+    expect(el.className).toContain('overflow-hidden')
+    expect(el.className).not.toContain('overflow-y-auto')
     expect(el.className).toContain(TOOLTIP_MAX_WIDTH_CLASS)
     expect(TOOLTIP_MAX_WIDTH_CLASS).toBe('max-w-[min(280px,calc(100vw-2rem))]')
   })
