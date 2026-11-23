@@ -46,6 +46,25 @@ describe('QuoteChips', () => {
     vi.unstubAllGlobals()
   })
 
+  it('keeps a long quote tooltip within the viewport', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    render(<QuoteChips quotes={[{ ...quote, excerpt: 'A long answer '.repeat(200) }]} onEdit={vi.fn()} onRemove={vi.fn()} />)
+
+    fireEvent.focus(screen.getByRole('button', { name: /Edit note on quote/ }))
+    await waitFor(() => expect(document.querySelector('[data-slot="tooltip-content"]')).not.toBeNull())
+    const tooltip = document.querySelector('[data-slot="tooltip-content"]') as HTMLElement
+    expect(tooltip.className).toContain('max-h-[min(18rem,calc(100dvh-2rem))]')
+    expect(tooltip.className).toContain('overflow-y-auto')
+    vi.unstubAllGlobals()
+  })
+
   it.each(['Enter', 'Escape'])('%s hands focus back to the chip, not to the page', (key) => {
     render(<QuoteChips quotes={[quote]} onEdit={vi.fn()} onRemove={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: /Edit note on quote/ }))
