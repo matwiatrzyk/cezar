@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { QuoteChips } from './quote-chips'
@@ -26,6 +26,24 @@ describe('QuoteChips', () => {
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Note on quote' }), { key: 'Escape' })
     expect(onEdit).not.toHaveBeenCalled()
     expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it("uses the cockpit tooltip instead of the browser's title", async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    render(<QuoteChips quotes={[quote]} onEdit={vi.fn()} onRemove={vi.fn()} />)
+    const chip = screen.getByRole('button', { name: /Edit note on quote/ })
+    expect(chip.getAttribute('title')).toBeNull()
+
+    fireEvent.focus(chip)
+    await waitFor(() => expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toContain('A long answer'))
+    vi.unstubAllGlobals()
   })
 
   it.each(['Enter', 'Escape'])('%s hands focus back to the chip, not to the page', (key) => {
