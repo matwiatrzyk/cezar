@@ -40,7 +40,8 @@ import { trackerTaskContext, executeTrackerOperation } from './tracker/task-acce
 import { TrackerAgentBindingError } from './tracker/agent-credentials.ts';
 import { TrackerWatches } from './tracker/watch.ts';
 import { readTrackerAssociation, writeTrackerAssociation, clearTrackerAssociation } from '../tracker-association.ts';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { canonicalPath } from '../canonical-path.ts';
 import {
   detectedUrlsSchema, discoveredCommandsSchema, projectTerminalSessionParamsSchema,
   startAppSetSchema, startAppStateSchema, terminalCreateSchema, terminalInputSchema, terminalOutputQuerySchema, terminalOutputSchema,
@@ -461,9 +462,8 @@ import { agentHomePaths, cezarHomeDir, expandTilde, isAbsolutePath } from '../pa
 import { renameWithRetry } from '../fs-rename.ts';
 import { narrowForRelay, inRelayScope, outsideRelayScope, relayDeviceId } from '../relay/scope.ts';
 import { PairingStartError, RelayAccountActionError, RelayAddressError, RelayService, pushBlocked } from '../relay/service.ts';
-import { agentAccountsEnabled, isLocalOrigin, isLoopbackHostHeader, normalizeHostname, resolveCapabilities } from './capabilities.ts';
+import { agentAccountsEnabled, extensionsRuntimeAllowed, isLocalOrigin, isLoopbackHostHeader, normalizeHostname, resolveCapabilities } from './capabilities.ts';
 import { pickerScript } from './preview/picker-script.ts';
-import { agentAccountsEnabled, extensionsRuntimeAllowed, isLoopbackHostHeader, normalizeHostname, resolveCapabilities } from './capabilities.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
@@ -1877,7 +1877,8 @@ export function createAppParts(deps: ServerDeps) {
   webhooks?.setChatInteractions({
     context: async (projectId, root) => {
       const project = await resolveVisibleProject(projectId).catch(() => undefined);
-      if (!project || realpathSync(project.root) !== root) throw new Error('Chat project unavailable');
+      // The coordinator keys roots by canonicalPath (native realpath): Windows 8.3 names differ from realpathSync.
+      if (!project || canonicalPath(project.root) !== root) throw new Error('Chat project unavailable');
       return project.boot ? bootContext : contexts.context(project.id);
     },
     prepareControl: (project, run, kind, text, providerLabel) => prepareChatControl(project, run, kind, text, { providerActionError, resolveProfile: resolveWorkspaceProfile, resolveAttachments }, providerLabel),
@@ -5915,6 +5916,9 @@ export function createAppParts(deps: ServerDeps) {
   // Additive `usage` field (#348): the latest CPU/RSS/proc-count sample of the
   // run's live process tree — absent for finished runs and when `ps` yields
   // nothing. The stored record itself is never touched.
+  // Project the store record through the wire contract before handing it to Hono. The store
+  // schema deliberately accepts/salvages persistence-only fields; letting that wider type reach
+  // `c.json` makes Hono infer an `unknown` response and erases the typed client surface.
   const publicRunWire = (run: RunRecord): z.infer<typeof runRecordSchema> =>
     runRecordSchema.parse(publicRun(publicRunRecord(run)));
   const withUsage = (run: RunRecord): z.infer<typeof apiRunSchema> => {
@@ -6099,7 +6103,6 @@ export function createAppParts(deps: ServerDeps) {
       // Labelled with the button that did it.
       if (run) track(parsed.data.archived !== false ? 'task_archived' : 'task_unarchived', { label: parsed.data.surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
-      return run ? c.json(publicRun(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // Pin one task to the top of this project's list, or unpin it (#935). The archive route's
@@ -6113,7 +6116,6 @@ export function createAppParts(deps: ServerDeps) {
       const run = store.setPinned(c.req.param('id'), pinned);
       if (run) track(pinned ? 'task_pinned' : 'task_unpinned', { label: surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
-      return run ? c.json(publicRun(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // The per-task off switch for that resume (the workspace setting is Settings → Resources).
@@ -6132,7 +6134,6 @@ export function createAppParts(deps: ServerDeps) {
       // returns the updated record (which also rides the `run` SSE via `touch`).
       const run = c.get('project').store.setRead(c.req.param('id'));
       return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
-      return run ? c.json(publicRun(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs/:id/unread', (c) => {
@@ -6141,7 +6142,6 @@ export function createAppParts(deps: ServerDeps) {
       // `/runs/:id/`, so the `read-all` registration-order caveat above does not apply.
       const run = c.get('project').store.setUnread(c.req.param('id'));
       return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
-      return run ? c.json(publicRun(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs', jsonZodValidator(createRunInputSchema), async (c) => {
@@ -6410,7 +6410,6 @@ export function createAppParts(deps: ServerDeps) {
       }
       const updated = store.getRun(id);
       return c.json(updated && publicRunWire(updated));
-      return c.json(updated && publicRun(updated));
     })
 
     .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
@@ -6436,7 +6435,6 @@ export function createAppParts(deps: ServerDeps) {
       if (!manager.promote(id)) return c.json({ error: 'run is not queued' }, 409);
       const run = store.getRun(id);
       return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
-      return run ? c.json(publicRun(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // "Start now": jump a queued run past the `maxParallel` cap.
@@ -7786,7 +7784,6 @@ export function createAppParts(deps: ServerDeps) {
         });
         await markStarted(dataDir, id, run.id);
         return c.json({ run: publicRunWire(run) }, 201);
-        return c.json({ run: publicRun(run) }, 201);
       },
     );
 
@@ -7873,7 +7870,6 @@ export function createAppParts(deps: ServerDeps) {
         }
         const run = store.getRun(id);
         if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRunWire(run)) });
-        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRun(run)) });
 
         while (!stream.aborted) {
           await stream.writeSSE({ event: 'ping', data: '' });
@@ -10535,8 +10531,8 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', dashboardRoutes(dashboard, () => ({ tokens: capabilities().tokenUsageMetrics, cost: capabilities().costMetrics }), () => capabilities().automations))
     .route('/', planUsageRoutes())
     .route('/', workspaceEventsRoutes)
-    .route('/', telemetryRoutes);
-  const globalV1 = globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff);
+    .route('/', telemetryRoutes)
+    .route('/', globalExtensionRoutes(bootContext, extensionsUnavailable, extensionHost));
 
   // ---- mount ---------------------------------------------------------------
   // Scoped first, then the unscoped alias bound to the boot project. The paths are disjoint (no
@@ -10558,7 +10554,6 @@ export function createAppParts(deps: ServerDeps) {
     app,
     v1,
     workspaceV1,
-    globalV1,
     telegramBindingRoutes,
     slackBindingRoutes,
     discordBindingRoutes,
@@ -10583,22 +10578,13 @@ export function createAppParts(deps: ServerDeps) {
 
 type SchemaOf<T> = T extends HonoBase<any, infer S, any> ? S : never;
 type PrefixSchema<S, P extends string> = S extends Schema ? MergeSchemaPath<S, P> : never;
-type MergeSchemas<A extends Schema, B extends Schema> = {
-  [K in keyof A | keyof B]: K extends keyof A
-    ? K extends keyof B ? A[K] & B[K] : A[K]
-    : K extends keyof B ? B[K] : never;
-};
 type AppParts = ReturnType<typeof createAppParts>;
-type BindingSchemas = MergeSchemas<
-  PrefixSchema<SchemaOf<AppParts['telegramBindingRoutes']>, typeof V1_PREFIX>,
-  MergeSchemas<
-    PrefixSchema<SchemaOf<AppParts['slackBindingRoutes']>, typeof V1_PREFIX>,
-    PrefixSchema<SchemaOf<AppParts['discordBindingRoutes']>, typeof V1_PREFIX>
-  >
->;
+type BindingSchema =
+  | PrefixSchema<SchemaOf<AppParts['telegramBindingRoutes']>, typeof V1_PREFIX>
+  | PrefixSchema<SchemaOf<AppParts['slackBindingRoutes']>, typeof V1_PREFIX>
+  | PrefixSchema<SchemaOf<AppParts['discordBindingRoutes']>, typeof V1_PREFIX>;
 type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
-type GlobalV1Schema = SchemaOf<AppParts['globalV1']>;
 
 /**
  * The mounted HTTP app type: `v1` under both `/api/v1/p/:projectId` and `/api/v1`, plus
@@ -10607,25 +10593,18 @@ type GlobalV1Schema = SchemaOf<AppParts['globalV1']>;
  */
 export type ServerApp = Hono<
   BlankEnv,
-  MergeSchemas<
-    MergeSchemas<
-      PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>,
-      PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
-    >,
-    MergeSchemas<
-      MergeSchemas<PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>, PrefixSchema<GlobalV1Schema, typeof V1_PREFIX>>,
-      BindingSchemas
-    >
-  >,
+  | BindingSchema
+  | PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>
+  | PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
+  | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>,
   '/'
 >;
 
 export function createApp(deps: ServerDeps): ServerApp {
-  const { app, v1, workspaceV1, globalV1, finish } = createAppParts(deps);
+  const { app, v1, workspaceV1, finish } = createAppParts(deps);
   const routed = app
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
-    .route(V1_PREFIX, globalV1)
     .route(V1_PREFIX, workspaceV1);
   finish(routed);
   return routed as unknown as ServerApp;
