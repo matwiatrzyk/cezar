@@ -10546,8 +10546,6 @@ export function createAppParts(deps: ServerDeps) {
   };
 }
 
-}
-
 type SchemaOf<T> = T extends HonoBase<any, infer S, any> ? S : never;
 type PrefixSchema<S, P extends string> = S extends Schema ? MergeSchemaPath<S, P> : never;
 type MergeSchemas<A extends Schema, B extends Schema> = {
