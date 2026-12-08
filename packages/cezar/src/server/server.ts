@@ -10553,7 +10553,7 @@ export function createAppParts(deps: ServerDeps) {
     .route(V1_PREFIX, slackBindingRoutes)
     .route(V1_PREFIX, discordBindingRoutes)
     .route(V1_PREFIX, extensionBindings)
-    .route(V1_PREFIX, globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff));
+    .route(V1_PREFIX, globalExtensionRoutes(bootContext, extensionsUnavailable, extensionHost));
   return {
     app,
     v1,
