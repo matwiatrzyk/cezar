@@ -40,8 +40,7 @@ import { trackerTaskContext, executeTrackerOperation } from './tracker/task-acce
 import { TrackerAgentBindingError } from './tracker/agent-credentials.ts';
 import { TrackerWatches } from './tracker/watch.ts';
 import { readTrackerAssociation, writeTrackerAssociation, clearTrackerAssociation } from '../tracker-association.ts';
-import { existsSync, readFileSync } from 'node:fs';
-import { canonicalPath } from '../canonical-path.ts';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import {
   detectedUrlsSchema, discoveredCommandsSchema, projectTerminalSessionParamsSchema,
   startAppSetSchema, startAppStateSchema, terminalCreateSchema, terminalInputSchema, terminalOutputQuerySchema, terminalOutputSchema,
@@ -281,7 +280,9 @@ import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type 
 import { publicRunRecord, type RunEvent, type RunRecord, type RunStatus, type RunStore } from '../runs/store.ts';
 import { runAccountBinding } from '../runs/agent-selection.ts';
 import { artifactsDir, authParkForAccount, isIdleParked } from '../runs/store.ts';
+import type { RunEvent, RunRecord, RunStatus, RunStore } from '../runs/store.ts';
 import { publicRun, type PublicRun } from '../runs/public-run.ts';
+import { artifactsDir, isIdleParked } from '../runs/store.ts';
 import { artifactsCdnEnabled, existingVersionDir, findArtifact, scanArtifacts } from '../runs/artifacts.ts';
 import {
   appendToStream,
@@ -512,7 +513,6 @@ import { continueUserRun } from './run-controls.ts';
 import { createChatTask, deliverUserMessage } from './run-messages.ts';
 import type { MessageResponse } from '@open-mercato/cezar-contract';
 import {
-  providerForActiveRun,
   providerForExistingRun,
   providersRequiredByWorkflow,
   recordedProfileFor,
@@ -1854,6 +1854,7 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDiskGuard?.(diskGuard);
   // singleProject shows only the boot project; every lazy lookup below reads through this.
   const visibleProjects = async () => listProjects(capabilities().singleProject ? { projectId: await resolveBootProject() } : undefined);
+  const contexts = deps.contexts ?? new ProjectContexts({ listProjects: visibleProjects, semaphore: deps.semaphore, hosted: () => !capabilities().localHandoff });
   // One lightweight resolver for the chat seams: boot alias, unknown → 404, gone root → 409; builds no context.
   const resolveVisibleProject = async (raw: string | undefined): Promise<{ id: string; root: string; boot: boolean }> => {
     const bootId = await resolveBootProject();
@@ -1875,8 +1876,7 @@ export function createAppParts(deps: ServerDeps) {
   webhooks?.setChatInteractions({
     context: async (projectId, root) => {
       const project = await resolveVisibleProject(projectId).catch(() => undefined);
-      // The coordinator keys roots by canonicalPath (native realpath): Windows 8.3 names differ from realpathSync.
-      if (!project || canonicalPath(project.root) !== root) throw new Error('Chat project unavailable');
+      if (!project || realpathSync(project.root) !== root) throw new Error('Chat project unavailable');
       return project.boot ? bootContext : contexts.context(project.id);
     },
     prepareControl: (project, run, kind, text, providerLabel) => prepareChatControl(project, run, kind, text, { providerActionError, resolveProfile: resolveWorkspaceProfile, resolveAttachments }, providerLabel),
@@ -5888,6 +5888,9 @@ export function createAppParts(deps: ServerDeps) {
   // Additive `usage` field (#348): the latest CPU/RSS/proc-count sample of the
   // run's live process tree — absent for finished runs and when `ps` yields
   // nothing. The stored record itself is never touched.
+  // Project the store record through the wire contract before handing it to Hono. The store
+  // schema deliberately accepts/salvages persistence-only fields; letting that wider type reach
+  // `c.json` makes Hono infer an `unknown` response and erases the typed client surface.
   const publicRunWire = (run: RunRecord): z.infer<typeof runRecordSchema> =>
     runRecordSchema.parse(publicRun(publicRunRecord(run)));
   const withUsage = (run: RunRecord): z.infer<typeof apiRunSchema> => {
@@ -6433,6 +6436,48 @@ export function createAppParts(deps: ServerDeps) {
       try {
         // A card answered from a stale tab (Questions inbox spec); inside the try so the receipt settles.
         if (askAlreadyClosed(run, parsed.data.askRequestId)) return c.json({ error: QUESTION_ALREADY_CLOSED }, 409);
+        // Stacking onto a queued prompt mutates an existing task and invokes no provider.
+        // Provider availability still gates live delivery after the record leaves `queued`, but
+        // must not strand prompt authoring just because an unrelated fallback provider is
+        // disconnected (provider-auth spec: disabling never blocks existing-task mutations).
+        // In the dequeue race, the ladder below safely turns this into a starting-state buffer.
+        if (run.status !== 'queued') {
+          const blocked = await providerActionError([providerForActiveRun(run)], {
+            repoRoot,
+            profileFor: (provider) => recordedProfileFor(run, provider),
+          });
+          if (blocked) return c.json({ error: blocked }, 409);
+        }
+        const attachments = resolveAttachments(parsed.data.images);
+        if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
+        const content: PastedContent[] = [
+          ...attachments,
+          ...(parsed.data.text.trim() ? [{ type: 'text', text: parsed.data.text } satisfies ContentBlock] : []),
+        ];
+        // Three-rung delivery ladder (#472). Branch on the ENGINE's answer rather
+        // than a status read here: the handler cannot observe the dequeue safely
+        // (the record is written a tick later), the engine can.
+        //   live session → delivered · still queued → folded into the prompt
+        //   starting up or between sessions → buffered (1408d7cb) · anything else → 409
+        // Sent from an ask card it answers that card; typed, it flags open cards (Questions inbox spec).
+        const reply = parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {};
+        if (manager.sendMessage(id, content, reply)) return c.json((answered = { delivered: true as const }));
+
+        const currentRun = store.getRun(id);
+        // Bounds apply only to a message that is actually about to be stacked. Without this
+        // gate an over-long message posted to a *finished* run would answer `400 prompt too
+        // long` when the truthful answer is `409 session closed`. The status read is safe
+        // here because it only decides whether to reject EARLY — `enqueueMessage` still
+        // re-checks against the engine's own queue before writing anything.
+        if (currentRun?.status === 'queued') {
+          const refusal = queuedStackRefusal(dataDir, currentRun, content, parsed.data.text);
+          if (refusal) return c.json({ error: refusal }, 400);
+        }
+
+        const queued = manager.enqueueMessage(id, content);
+        if (queued) return c.json((answered = { queued: true as const, message: queued }));
+        if (manager.deferMessage(id, content, { ...reply, userReply: true })) return c.json((answered = { deferred: true as const }));
+        return c.json({ error: 'session closed' }, 409);
         const result = await deliverUserMessage(project, run, parsed.data, { providerActionError, resolveAttachments });
         if (result.status === 200) return c.json((answered = result.body));
         return c.json(result.body, result.status);
@@ -6573,6 +6618,37 @@ export function createAppParts(deps: ServerDeps) {
         if (agentModelsLocked(repoRoot) && (parsed.data.model?.trim() || parsed.data.reasoningEffort?.trim())) {
           return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
         }
+        const provider = providerForExistingRun(run, parsed.data.runner);
+        const sameRunner = provider === (run.runner ?? 'claude');
+        const inheritedProfile = sameRunner ? run.agentProfile : undefined;
+        const followsSession = sameRunner && !parsed.data.freshContext && parsed.data.agentProfile === undefined;
+        const recordedProfile = followsSession ? recordedProfileFor(run, provider) : undefined;
+        const admitted = parsed.data.agentProfile !== undefined || (inheritedProfile === undefined && recordedProfile === undefined)
+          ? await taskAdmissionProfile(repoRoot, provider, parsed.data.agentProfile) : undefined;
+        const profile = admitted && 'profile' in admitted ? admitted.profile : undefined;
+        const selectedProfile = parsed.data.agentProfile !== undefined || profile?.apiKeyAccount ? profile : undefined;
+        const blocked = await providerActionError([provider], {
+          repoRoot,
+          profileFor: () => selectedProfile?.id ?? parsed.data.agentProfile ?? recordedProfile ?? inheritedProfile,
+        });
+        if (blocked) return c.json({ error: blocked }, 409);
+        if (admitted && 'error' in admitted) return c.json({ error: admitted.error }, 400);
+        const images = resolveAttachments(parsed.data.images);
+        if (typeof images === 'string') return c.json({ error: images }, 400);
+        const result = manager.continueRun(id, {
+          text: parsed.data.text,
+          images,
+          runner: parsed.data.runner,
+          model: parsed.data.model,
+          reasoningEffort: parsed.data.reasoningEffort,
+          agentProfile: selectedProfile?.id,
+          ...runAccountBinding(selectedProfile),
+          ...(parsed.data.freshContext ? { freshContext: true } : {}),
+          // The user's own Continue: answers its card, or flags open cards as replied in chat.
+          reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
+        });
+        if (!result.ok) return c.json({ error: result.error }, 409);
+        return c.json((answered = { continued: true as const }));
         const result = await continueUserRun({ root: repoRoot, manager }, run, parsed.data, {
           providerActionError, resolveProfile: resolveWorkspaceProfile, resolveAttachments,
         });
@@ -7753,7 +7829,6 @@ export function createAppParts(deps: ServerDeps) {
         });
         await markStarted(dataDir, id, run.id);
         return c.json({ run: publicRunWire(run) }, 201);
-        return c.json({ run: publicRun(run) }, 201);
       },
     );
 
@@ -7840,7 +7915,6 @@ export function createAppParts(deps: ServerDeps) {
         }
         const run = store.getRun(id);
         if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRunWire(run)) });
-        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRun(run)) });
 
         while (!stream.aborted) {
           await stream.writeSSE({ event: 'ping', data: '' });
@@ -10502,8 +10576,8 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', dashboardRoutes(dashboard, () => ({ tokens: capabilities().tokenUsageMetrics, cost: capabilities().costMetrics }), () => capabilities().automations))
     .route('/', planUsageRoutes())
     .route('/', workspaceEventsRoutes)
-    .route('/', telemetryRoutes)
-    .route('/', globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff));
+    .route('/', telemetryRoutes);
+  const globalV1 = globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff);
 
   // ---- mount ---------------------------------------------------------------
   // Scoped first, then the unscoped alias bound to the boot project. The paths are disjoint (no
@@ -10525,8 +10599,10 @@ export function createAppParts(deps: ServerDeps) {
     app,
     v1,
     workspaceV1,
+    globalV1,
     telegramBindingRoutes,
-    extensionBindings,
+    slackBindingRoutes,
+    discordBindingRoutes,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
       // Last, so every route above still wins. Any other GET gets the cockpit shell:
@@ -10556,10 +10632,14 @@ type MergeSchemas<A extends Schema, B extends Schema> = {
 type AppParts = ReturnType<typeof createAppParts>;
 type BindingSchemas = MergeSchemas<
   PrefixSchema<SchemaOf<AppParts['telegramBindingRoutes']>, typeof V1_PREFIX>,
-  PrefixSchema<SchemaOf<AppParts['extensionBindings']>, typeof V1_PREFIX>
+  MergeSchemas<
+    PrefixSchema<SchemaOf<AppParts['slackBindingRoutes']>, typeof V1_PREFIX>,
+    PrefixSchema<SchemaOf<AppParts['discordBindingRoutes']>, typeof V1_PREFIX>
+  >
 >;
 type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
+type GlobalV1Schema = SchemaOf<AppParts['globalV1']>;
 
 /**
  * The mounted HTTP app type: `v1` under both `/api/v1/p/:projectId` and `/api/v1`, plus
@@ -10573,16 +10653,20 @@ export type ServerApp = Hono<
       PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>,
       PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
     >,
-    MergeSchemas<PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>, BindingSchemas>
+    MergeSchemas<
+      MergeSchemas<PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>, PrefixSchema<GlobalV1Schema, typeof V1_PREFIX>>,
+      BindingSchemas
+    >
   >,
   '/'
 >;
 
 export function createApp(deps: ServerDeps): ServerApp {
-  const { app, v1, workspaceV1, finish } = createAppParts(deps);
+  const { app, v1, workspaceV1, globalV1, finish } = createAppParts(deps);
   const routed = app
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
+    .route(V1_PREFIX, globalV1)
     .route(V1_PREFIX, workspaceV1);
   finish(routed);
   return routed as unknown as ServerApp;
