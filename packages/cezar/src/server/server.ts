@@ -10518,6 +10518,7 @@ export function createAppParts(deps: ServerDeps) {
     v1,
     workspaceV1,
     telegramBindingRoutes,
+    extensionBindings,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
       // Last, so every route above still wins. Any other GET gets the cockpit shell:
@@ -10539,8 +10540,16 @@ export function createAppParts(deps: ServerDeps) {
 
 type SchemaOf<T> = T extends HonoBase<any, infer S, any> ? S : never;
 type PrefixSchema<S, P extends string> = S extends Schema ? MergeSchemaPath<S, P> : never;
+type MergeSchemas<A extends Schema, B extends Schema> = {
+  [K in keyof A | keyof B]: K extends keyof A
+    ? K extends keyof B ? A[K] & B[K] : A[K]
+    : K extends keyof B ? B[K] : never;
+};
 type AppParts = ReturnType<typeof createAppParts>;
-type BindingSchema = PrefixSchema<SchemaOf<AppParts['telegramBindingRoutes']>, typeof V1_PREFIX>;
+type BindingSchemas = MergeSchemas<
+  PrefixSchema<SchemaOf<AppParts['telegramBindingRoutes']>, typeof V1_PREFIX>,
+  PrefixSchema<SchemaOf<AppParts['extensionBindings']>, typeof V1_PREFIX>
+>;
 type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
 
@@ -10551,10 +10560,13 @@ type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
  */
 export type ServerApp = Hono<
   BlankEnv,
-  | BindingSchema
-  | PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>
-  | PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
-  | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>,
+  MergeSchemas<
+    MergeSchemas<
+      PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>,
+      PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
+    >,
+    MergeSchemas<PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>, BindingSchemas>
+  >,
   '/'
 >;
 
