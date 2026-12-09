@@ -280,9 +280,7 @@ import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type 
 import { publicRunRecord, type RunEvent, type RunRecord, type RunStatus, type RunStore } from '../runs/store.ts';
 import { runAccountBinding } from '../runs/agent-selection.ts';
 import { artifactsDir, authParkForAccount, isIdleParked } from '../runs/store.ts';
-import type { RunEvent, RunRecord, RunStatus, RunStore } from '../runs/store.ts';
 import { publicRun, type PublicRun } from '../runs/public-run.ts';
-import { artifactsDir, isIdleParked } from '../runs/store.ts';
 import { artifactsCdnEnabled, existingVersionDir, findArtifact, scanArtifacts } from '../runs/artifacts.ts';
 import {
   appendToStream,
@@ -513,6 +511,7 @@ import { continueUserRun } from './run-controls.ts';
 import { createChatTask, deliverUserMessage } from './run-messages.ts';
 import type { MessageResponse } from '@open-mercato/cezar-contract';
 import {
+  providerForActiveRun,
   providerForExistingRun,
   providersRequiredByWorkflow,
   recordedProfileFor,
@@ -1854,7 +1853,6 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDiskGuard?.(diskGuard);
   // singleProject shows only the boot project; every lazy lookup below reads through this.
   const visibleProjects = async () => listProjects(capabilities().singleProject ? { projectId: await resolveBootProject() } : undefined);
-  const contexts = deps.contexts ?? new ProjectContexts({ listProjects: visibleProjects, semaphore: deps.semaphore, hosted: () => !capabilities().localHandoff });
   // One lightweight resolver for the chat seams: boot alias, unknown → 404, gone root → 409; builds no context.
   const resolveVisibleProject = async (raw: string | undefined): Promise<{ id: string; root: string; boot: boolean }> => {
     const bootId = await resolveBootProject();
@@ -6436,48 +6434,6 @@ export function createAppParts(deps: ServerDeps) {
       try {
         // A card answered from a stale tab (Questions inbox spec); inside the try so the receipt settles.
         if (askAlreadyClosed(run, parsed.data.askRequestId)) return c.json({ error: QUESTION_ALREADY_CLOSED }, 409);
-        // Stacking onto a queued prompt mutates an existing task and invokes no provider.
-        // Provider availability still gates live delivery after the record leaves `queued`, but
-        // must not strand prompt authoring just because an unrelated fallback provider is
-        // disconnected (provider-auth spec: disabling never blocks existing-task mutations).
-        // In the dequeue race, the ladder below safely turns this into a starting-state buffer.
-        if (run.status !== 'queued') {
-          const blocked = await providerActionError([providerForActiveRun(run)], {
-            repoRoot,
-            profileFor: (provider) => recordedProfileFor(run, provider),
-          });
-          if (blocked) return c.json({ error: blocked }, 409);
-        }
-        const attachments = resolveAttachments(parsed.data.images);
-        if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
-        const content: PastedContent[] = [
-          ...attachments,
-          ...(parsed.data.text.trim() ? [{ type: 'text', text: parsed.data.text } satisfies ContentBlock] : []),
-        ];
-        // Three-rung delivery ladder (#472). Branch on the ENGINE's answer rather
-        // than a status read here: the handler cannot observe the dequeue safely
-        // (the record is written a tick later), the engine can.
-        //   live session → delivered · still queued → folded into the prompt
-        //   starting up or between sessions → buffered (1408d7cb) · anything else → 409
-        // Sent from an ask card it answers that card; typed, it flags open cards (Questions inbox spec).
-        const reply = parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {};
-        if (manager.sendMessage(id, content, reply)) return c.json((answered = { delivered: true as const }));
-
-        const currentRun = store.getRun(id);
-        // Bounds apply only to a message that is actually about to be stacked. Without this
-        // gate an over-long message posted to a *finished* run would answer `400 prompt too
-        // long` when the truthful answer is `409 session closed`. The status read is safe
-        // here because it only decides whether to reject EARLY — `enqueueMessage` still
-        // re-checks against the engine's own queue before writing anything.
-        if (currentRun?.status === 'queued') {
-          const refusal = queuedStackRefusal(dataDir, currentRun, content, parsed.data.text);
-          if (refusal) return c.json({ error: refusal }, 400);
-        }
-
-        const queued = manager.enqueueMessage(id, content);
-        if (queued) return c.json((answered = { queued: true as const, message: queued }));
-        if (manager.deferMessage(id, content, { ...reply, userReply: true })) return c.json((answered = { deferred: true as const }));
-        return c.json({ error: 'session closed' }, 409);
         const result = await deliverUserMessage(project, run, parsed.data, { providerActionError, resolveAttachments });
         if (result.status === 200) return c.json((answered = result.body));
         return c.json(result.body, result.status);
@@ -6618,37 +6574,6 @@ export function createAppParts(deps: ServerDeps) {
         if (agentModelsLocked(repoRoot) && (parsed.data.model?.trim() || parsed.data.reasoningEffort?.trim())) {
           return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
         }
-        const provider = providerForExistingRun(run, parsed.data.runner);
-        const sameRunner = provider === (run.runner ?? 'claude');
-        const inheritedProfile = sameRunner ? run.agentProfile : undefined;
-        const followsSession = sameRunner && !parsed.data.freshContext && parsed.data.agentProfile === undefined;
-        const recordedProfile = followsSession ? recordedProfileFor(run, provider) : undefined;
-        const admitted = parsed.data.agentProfile !== undefined || (inheritedProfile === undefined && recordedProfile === undefined)
-          ? await taskAdmissionProfile(repoRoot, provider, parsed.data.agentProfile) : undefined;
-        const profile = admitted && 'profile' in admitted ? admitted.profile : undefined;
-        const selectedProfile = parsed.data.agentProfile !== undefined || profile?.apiKeyAccount ? profile : undefined;
-        const blocked = await providerActionError([provider], {
-          repoRoot,
-          profileFor: () => selectedProfile?.id ?? parsed.data.agentProfile ?? recordedProfile ?? inheritedProfile,
-        });
-        if (blocked) return c.json({ error: blocked }, 409);
-        if (admitted && 'error' in admitted) return c.json({ error: admitted.error }, 400);
-        const images = resolveAttachments(parsed.data.images);
-        if (typeof images === 'string') return c.json({ error: images }, 400);
-        const result = manager.continueRun(id, {
-          text: parsed.data.text,
-          images,
-          runner: parsed.data.runner,
-          model: parsed.data.model,
-          reasoningEffort: parsed.data.reasoningEffort,
-          agentProfile: selectedProfile?.id,
-          ...runAccountBinding(selectedProfile),
-          ...(parsed.data.freshContext ? { freshContext: true } : {}),
-          // The user's own Continue: answers its card, or flags open cards as replied in chat.
-          reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
-        });
-        if (!result.ok) return c.json({ error: result.error }, 409);
-        return c.json((answered = { continued: true as const }));
         const result = await continueUserRun({ root: repoRoot, manager }, run, parsed.data, {
           providerActionError, resolveProfile: resolveWorkspaceProfile, resolveAttachments,
         });
