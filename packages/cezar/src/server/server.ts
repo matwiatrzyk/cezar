@@ -296,6 +296,7 @@ import {
 import { newestSubjectRun, parseSubjectQuery, resolveImpactSubject, subjectStale } from '../impact/launch.ts';
 import { listProjectAssets } from '../runs/project-assets.ts';
 import type { RunArtifact } from '@open-mercato/cezar-contract';
+import { apiRunSchema, runRecordSchema } from '@open-mercato/cezar-contract';
 import { ASSESS_IMPACT_WORKFLOW } from '../workflows/templates.ts';
 import { onRunFrames } from './run-frames.ts';
 import {
@@ -5883,10 +5884,11 @@ export function createAppParts(deps: ServerDeps) {
   // Additive `usage` field (#348): the latest CPU/RSS/proc-count sample of the
   // run's live process tree — absent for finished runs and when `ps` yields
   // nothing. The stored record itself is never touched.
-  const withUsage = (run: RunRecord): ReturnType<typeof publicRunRecord> & { usage?: ReturnType<typeof currentUsage> } => {
+  const publicRunWire = (run: RunRecord): z.infer<typeof runRecordSchema> =>
+    runRecordSchema.parse(publicRun(publicRunRecord(run)));
+  const withUsage = (run: RunRecord): z.infer<typeof apiRunSchema> => {
     const usage = currentUsage(run.id);
-    const record = publicRunRecord(run);
-    return usage ? { ...record, usage } : record;
+    return apiRunSchema.parse({ ...publicRunWire(run), ...(usage ? { usage } : {}) });
   };
 
   // The inbox half of a composer launch (#374). Since the cockpit's "▶ Run"
@@ -6065,7 +6067,7 @@ export function createAppParts(deps: ServerDeps) {
       const run = parsed.data.archived !== false ? archiveRun(c.get('project'), id) : store.setArchived(id, false);
       // Labelled with the button that did it.
       if (run) track(parsed.data.archived !== false ? 'task_archived' : 'task_unarchived', { label: parsed.data.surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // Pin one task to the top of this project's list, or unpin it (#935). The archive route's
@@ -6078,7 +6080,7 @@ export function createAppParts(deps: ServerDeps) {
       const pinned = pin !== false;
       const run = store.setPinned(c.req.param('id'), pinned);
       if (run) track(pinned ? 'task_pinned' : 'task_unpinned', { label: surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // The per-task off switch for that resume (the workspace setting is Settings → Resources).
@@ -6096,7 +6098,7 @@ export function createAppParts(deps: ServerDeps) {
       // No body: opening a thread marks it read, full stop. Stamps `seenAt = now` and
       // returns the updated record (which also rides the `run` SSE via `touch`).
       const run = c.get('project').store.setRead(c.req.param('id'));
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs/:id/unread', (c) => {
@@ -6104,7 +6106,7 @@ export function createAppParts(deps: ServerDeps) {
       // receipt is the whole action, so there is nothing to say about it. Sits under
       // `/runs/:id/`, so the `read-all` registration-order caveat above does not apply.
       const run = c.get('project').store.setUnread(c.req.param('id'));
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs', jsonZodValidator(createRunInputSchema), async (c) => {
@@ -6271,11 +6273,11 @@ export function createAppParts(deps: ServerDeps) {
         // The entry points at the first variant — the thread the composer navigates to.
         const first = runs[0];
         if (parsed.data.todoId && first) await noteTodoStarted(dataDir, parsed.data.todoId, first.id);
-        return c.json({ runs: runs.map(publicRunRecord) }, 201);
+        return c.json({ runs: runs.map(publicRunWire) }, 201);
       }
       const run = manager.startRun(workflow, input);
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
-      return c.json(publicRunRecord(store.getRun(run.id) ?? run), 201);
+      return c.json(publicRunWire(store.getRun(run.id) ?? run), 201);
     })
 
     .get('/runs/:id', (c) => {
@@ -6372,7 +6374,7 @@ export function createAppParts(deps: ServerDeps) {
         });
       }
       const updated = store.getRun(id);
-      return c.json(updated && publicRunRecord(updated));
+      return c.json(updated && publicRunWire(updated));
     })
 
     .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
@@ -6397,7 +6399,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       if (!manager.promote(id)) return c.json({ error: 'run is not queued' }, 409);
       const run = store.getRun(id);
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunWire(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // "Start now": jump a queued run past the `maxParallel` cap.
@@ -7746,7 +7748,7 @@ export function createAppParts(deps: ServerDeps) {
           deviceSid: deviceSid(c.req.header('x-cezar-sid')),
         });
         await markStarted(dataDir, id, run.id);
-        return c.json({ run: publicRunRecord(run) }, 201);
+        return c.json({ run: publicRunWire(run) }, 201);
         return c.json({ run: publicRun(run) }, 201);
       },
     );
@@ -7833,7 +7835,7 @@ export function createAppParts(deps: ServerDeps) {
           if (event.seq > maxSeq) await writeEvent(event);
         }
         const run = store.getRun(id);
-        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRunRecord(run)) });
+        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRunWire(run)) });
         if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRun(run)) });
 
         while (!stream.aborted) {
@@ -10515,6 +10517,7 @@ export function createAppParts(deps: ServerDeps) {
     app,
     v1,
     workspaceV1,
+    telegramBindingRoutes,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
       // Last, so every route above still wins. Any other GET gets the cockpit shell:
@@ -10537,6 +10540,7 @@ export function createAppParts(deps: ServerDeps) {
 type SchemaOf<T> = T extends HonoBase<any, infer S, any> ? S : never;
 type PrefixSchema<S, P extends string> = S extends Schema ? MergeSchemaPath<S, P> : never;
 type AppParts = ReturnType<typeof createAppParts>;
+type BindingSchema = PrefixSchema<SchemaOf<AppParts['telegramBindingRoutes']>, typeof V1_PREFIX>;
 type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
 
@@ -10547,6 +10551,7 @@ type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
  */
 export type ServerApp = Hono<
   BlankEnv,
+  | BindingSchema
   | PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>
   | PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
   | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>,
