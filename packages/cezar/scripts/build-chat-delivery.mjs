@@ -26,14 +26,14 @@ for (const provider of ['telegram','slack','discord']) {
    if (entry.isDirectory()) {
     const stat = await lstat(file)
     if (!stat.isDirectory()) throw Error('Invalid artifact file')
-    hash.update(JSON.stringify([portable(file),'directory']))
+    hash.update(JSON.stringify([portable(file), 'directory', stat.mode & 0o777]))
     await visit(file)
    } else if (entry.isFile()) {
     const handle = await open(file,constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     try {
      const stat = await handle.stat()
      if (!stat.isFile()) throw Error('Invalid artifact file')
-     hash.update(JSON.stringify([portable(file),'file']))
+    hash.update(JSON.stringify([portable(file), 'file', stat.mode & 0o777]))
      hash.update(await handle.readFile())
     } finally { await handle.close() }
    } else throw Error('Invalid artifact file')
