@@ -10521,7 +10521,6 @@ type AppParts = ReturnType<typeof createAppParts>;
 type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
 type GlobalV1Schema = SchemaOf<AppParts['globalV1']>;
-type GlobalV1Schema = SchemaOf<AppParts['globalV1']>;
 
 /**
  * The mounted HTTP app type: `v1` under both `/api/v1/p/:projectId` and `/api/v1`, plus
